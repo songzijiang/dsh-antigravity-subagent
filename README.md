@@ -82,6 +82,15 @@ Orchestrator 这类没有变体的模型强度下拉置灰。
 
 作用域：全局一份 + 每会话副本。会话首次读取状态时固定一份副本，之后别的会话改设置不影响它；新会话取最新的全局值。
 
+## 自动更新
+
+以 npm registry 方式安装（`dsh-antigravity-subagent@<版本>`）进 profile 后，插件会定时通过 DSH 官方插件管理器检查并自动更新到新的稳定兼容版：
+
+- 启动约 45 秒后首次检查，之后默认每 6 小时检查一次。只处理 registry 安装；`link:`、本地路径、Git 安装只记录跳过。
+- 只安装声明了 bundle、非预发布、未弃用且兼容当前 DSH 的最新版；更新调用 `pluginManager.updateBundle(name, version, { registry })`，失败时由 DSH 恢复旧版本。
+- 配置（`cordis.patch.yml` 的 `dsh-antigravity-subagent` 行）：`autoUpdate` 默认 `true`（改 `false` 只检查提示、不自动安装）；`updateCheckIntervalMs` 默认 6 小时（最小 1 分钟）；`updateFirstDelayMs` 默认 45 秒（最小 1 秒）。
+- 状态文件：`$DSH_HOME/dsh-antigravity-subagent-update.json`；检查与升级信息同时写入 `$DSH_HOME/antigravity-subagent.log`。
+
 ## 实时进度日志
 
 `$DSH_HOME/antigravity-live.log`，一行一条，格式 `HH:MM:SS [标签] 内容`：

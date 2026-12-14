@@ -23,9 +23,12 @@ import { setQuotaLogger } from './lib/quota.mjs'
 import { mountStateRoutes } from './lib/routes.mjs'
 import { createStatusTool, STATUS_TOOL_NAME } from './lib/status.mjs'
 import { emptyUsage, loadSettings, messageOf, saveSettings, settingsPath } from './lib/settings.mjs'
+import { createAutoUpdater } from './lib/auto-update.mjs'
 
 export const name = 'antigravity-subagent'
 export const inject = ['tools']
+/** npm 包名（也是 DSH bundle 名），自动更新检查按它调用 pluginManager。 */
+const PACKAGE_NAME = 'dsh-antigravity-subagent'
 
 function pick(patch) {
   const out = {}
@@ -309,7 +312,7 @@ function createFileLog() {
   }
 }
 
-export function apply(ctx, _config) {
+export function apply(ctx, config = {}) {
   const fileLog = createFileLog()
   const log = {
     info: (message) => {
@@ -320,6 +323,18 @@ export function apply(ctx, _config) {
       ctx.logger?.warn?.(`[antigravity-subagent] ${message}`)
       fileLog(`WARN ${message}`)
     },
+  }
+
+  // 自动更新（npm registry 安装时生效）：定时让 DSH 插件管理器检查并安装新的稳定兼容版；
+  // link:/本地路径、Git 安装会自动跳过。更新失败只记日志，不影响本插件其余功能。
+  try {
+    const autoUpdater = createAutoUpdater({ name: PACKAGE_NAME, ctx, log, config })
+    ctx.effect(() => {
+      autoUpdater.start()
+      return () => autoUpdater.stop()
+    }, 'antigravity-subagent: auto update')
+  } catch (error) {
+    log.warn(`自动更新器未启动：${messageOf(error)}`)
   }
 
   fileLog('BOOT apply() entered')
