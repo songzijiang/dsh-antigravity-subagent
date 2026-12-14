@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40" role="img" aria-label="Antigravity Subagent">
+  <defs>
+    <linearGradient id="bg" x1="4" y1="2" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="55%" stop-color="#0F2942"/>
+      <stop offset="100%" stop-color="#0B1324"/>
+    </linearGradient>
+    <linearGradient id="lift" x1="20" y1="14" x2="20" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="48%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <radialGradient id="orb" cx="36%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="52%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="36" height="36" rx="9" fill="url(#bg)" stroke="#38BDF8" stroke-opacity="0.72" stroke-width="1.5"/>
+  <path d="M 13.2 23.4 L 20 16.6 L 26.8 23.4" fill="none" stroke="url(#lift)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 15.4 30.2 L 20 25.6 L 24.6 30.2" fill="none" stroke="url(#lift)" stroke-width="2.8" stroke-opacity="0.82" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="28.4" cy="11.8" r="2.15" fill="url(#orb)"/>
+</svg>

@@ -1,0 +1,411 @@
+/**
+ * dsh-antigravity-subagent — 宿主半边入口。
+ *
+ * 三件事：
+ *   1. 设置存储：全局一份 + 每会话副本（会话首次读状态时从全局取快照）
+ *   2. 注册 antigravity 工具（惰性取 ctx.subagents；默认等结果，失败带原因交回主会话，不自动回退本地子代理）
+ *   3. 挂输入框图标用的本地 HTTP 数据面
+ *
+ * 刻意不 import 任何 @deepseek-ai/* 包：link 安装的插件目录没有 node_modules。
+ *
+ * inject 只声明 tools：subagents 在执行时惰性获取。理由是本插件少了 subagent 服务
+ * 只是工具报错，但如果 inject 里写了一个不存在的服务名，整条条目会永远挂起，
+ * 连日志都不会留下。
+ */
+
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { createAntigravityTool } from './lib/delegate.mjs'
+import { createDisclosure } from './lib/gate.mjs'
+import { setQuotaLogger } from './lib/quota.mjs'
+import { mountStateRoutes } from './lib/routes.mjs'
+import { createStatusTool, STATUS_TOOL_NAME } from './lib/status.mjs'
+import { emptyUsage, loadSettings, messageOf, saveSettings, settingsPath } from './lib/settings.mjs'
+
+export const name = 'antigravity-subagent'
+export const inject = ['tools']
+
+function pick(patch) {
+  const out = {}
+  if (typeof patch.enabled === 'boolean') out.enabled = patch.enabled
+  if (patch.permission === 'allow' || patch.permission === 'reject') out.permission = patch.permission
+  if (typeof patch.model === 'string' && patch.model !== '') out.model = patch.model
+  if (typeof patch.acpLog === 'boolean') out.acpLog = patch.acpLog
+  if (Array.isArray(patch.models) && patch.models.length > 0) out.models = patch.models
+  return out
+}
+
+function createStore(log, onUpdate) {
+  let global = loadSettings()
+  const sessions = new Map()
+
+  const copies = (source) => ({
+    enabled: source.enabled,
+    permission: source.permission,
+    model: source.model,
+  })
+
+  return {
+    global() {
+      return global
+    },
+    /** 会话副本；首次访问时从全局取快照并固定下来。 */
+    forSession(sid) {
+      if (typeof sid !== 'string' || sid === '') return copies(global)
+      let copy = sessions.get(sid)
+      if (copy === undefined) {
+        copy = copies(global)
+        sessions.set(sid, copy)
+      }
+      return copy
+    },
+    update(patch, sid) {
+      const next = pick(patch)
+      if (Object.keys(next).length === 0) return global
+      try {
+        global = saveSettings({ ...global, ...next })
+      } catch (error) {
+        log?.warn?.(`保存设置失败：${messageOf(error)}`)
+        throw error
+      }
+      if (typeof sid === 'string' && sid !== '') {
+        sessions.set(sid, copies(global))
+      } else {
+        // 全局改动：丢掉所有会话快照，下次读取时按新的全局值重建。
+        // 不这么做的话，已 attach 的会话会被 attach 那一刻的旧快照锁死，开关等于没改。
+        sessions.clear()
+      }
+      // 开关变化要立刻对在线会话生效：披露层在这里被叫醒。
+      try {
+        onUpdate?.(typeof sid === 'string' ? sid : '', next)
+      } catch (error) {
+        log?.warn?.(`同步披露状态失败：${messageOf(error)}`)
+      }
+      return global
+    },
+    /** 某个会话的累计用量（跑过多少次、多少 token），按会话隔离。 */
+    usage(sid) {
+      const key = typeof sid === 'string' ? sid : ''
+      const entry = key !== '' && global.usage && typeof global.usage === 'object' ? global.usage[key] : undefined
+      return entry && typeof entry === 'object' ? { ...emptyUsage(), ...entry } : emptyUsage()
+    },
+    /** 运行结束时累加一次，直接落到设置文件里。 */
+    addUsage(sid, stats) {
+      const key = typeof sid === 'string' && sid !== '' ? sid : ''
+      if (key === '') return
+      const current = global.usage && typeof global.usage === 'object' ? global.usage : {}
+      const entry = current[key] && typeof current[key] === 'object' ? current[key] : emptyUsage()
+      const next = {
+        runs: (Number(entry.runs) || 0) + 1,
+        toolCalls: (Number(entry.toolCalls) || 0) + (Number(stats?.toolCalls) || 0),
+        tokens: (Number(entry.tokens) || 0) + (Number(stats?.tokens) || 0),
+        seconds: (Number(entry.seconds) || 0) + (Number(stats?.seconds) || 0),
+      }
+      try {
+        global = saveSettings({ ...global, usage: { ...current, [key]: next } })
+      } catch (error) {
+        log?.warn?.(`保存用量失败：${messageOf(error)}`)
+      }
+    },
+  }
+}
+
+/**
+ * 运行中的 activation 表：手动终止入口，DSH 卸载时统一清理。
+ * killed 集合独立于 map，避免 dispose 已删除条目后 settle 回调误判为普通失败。
+ */
+function createRuns(log) {
+  const runs = new Map()
+  const pending = new Map()
+  const killed = new Set()
+  let seq = 0
+  let pendingSeq = 0
+
+  const dispose = async (id) => {
+    const run = runs.get(id)
+    if (run === undefined) return false
+    killed.add(id)
+    try {
+      await run.activation?.dispose?.()
+    } catch (error) {
+      log?.warn?.(`终止运行失败：${messageOf(error)}`)
+    }
+    runs.delete(id)
+    // 不能在这里清 killed：delegate 的 await 恢复后还要 consumeKilled(id) 判断
+    // 「是手动终止还是真失败」，这里先删会让终止 100% 被当成失败、让主会话重做。
+    // killed 由 consumeKilled 消费；无人消费时也只是内存里一个字符串，随 remove 一起失联。
+    return true
+  }
+
+  return {
+    /** 启动前占位：避免同轮多个调用竞态漏判并发，也允许在启动中按 callId 取消。 */
+    reserve(sid, callId) {
+      const token = `pending-${++pendingSeq}`
+      const entry = {
+        sid: typeof sid === 'string' ? sid : '',
+        callId: typeof callId === 'string' ? callId : '',
+        cancelled: false,
+      }
+      pending.set(token, entry)
+      return {
+        isCancelled: () => entry.cancelled === true,
+        release: () => pending.delete(token),
+      }
+    },
+    hasActive(sid) {
+      if (typeof sid !== 'string' || sid === '') return false
+      for (const run of runs.values()) {
+        if (run.sid === sid) return true
+      }
+      for (const entry of pending.values()) {
+        if (entry.sid === sid && entry.cancelled !== true) return true
+      }
+      return false
+    },
+    /**
+     * 登记一次运行。
+     *
+     * meta 是「进度快照」需要的定位信息（标题、模式、日志起始偏移）：antigravity_status
+     * 靠 liveOffset 从共用日志里切出本次运行那一段，靠 title 让模型认得出是哪个任务。
+     * 全部可选，缺了就是降级（状态工具仍能按时间与日志尾部给个大概）。
+     */
+    add(activation, sid, callId, meta = {}) {
+      const id =
+        typeof activation?.childId === 'string' && activation.childId !== ''
+          ? activation.childId
+          : typeof activation?.name === 'string' && activation.name !== ''
+            ? activation.name
+            : `run-${++seq}`
+      const liveOffset = Number(meta?.liveOffset)
+      runs.set(id, {
+        id,
+        name: activation?.name ?? id,
+        activation,
+        startedAt: Date.now(),
+        sid: typeof sid === 'string' ? sid : '',
+        callId: typeof callId === 'string' ? callId : '',
+        title: typeof meta?.title === 'string' ? meta.title.trim() : '',
+        mode: meta?.mode === 'async' || meta?.mode === 'blocking' ? meta.mode : '',
+        liveOffset: Number.isFinite(liveOffset) && liveOffset >= 0 ? liveOffset : -1,
+        promptHead: typeof meta?.promptHead === 'string' ? meta.promptHead.trim() : '',
+      })
+      return id
+    },
+    remove(id) {
+      if (typeof id === 'string') runs.delete(id)
+    },
+    list(sid) {
+      const all = [...runs.values()]
+      const filtered = typeof sid === 'string' && sid !== '' ? all.filter((run) => run.sid === sid) : all
+      return filtered.map((run) => ({
+        id: run.id,
+        name: run.name,
+        startedAt: run.startedAt,
+        sid: run.sid,
+        callId: run.callId,
+        // 进度快照用：标题、模式、日志起点。前端不展示 promptHead，但状态工具靠它做模糊匹配。
+        title: run.title,
+        mode: run.mode,
+        liveOffset: run.liveOffset,
+        promptHead: run.promptHead,
+      }))
+    },
+    consumeKilled(id) {
+      if (typeof id !== 'string' || !killed.has(id)) return false
+      killed.delete(id)
+      return true
+    },
+    dispose,
+    killById(id) {
+      if (typeof id !== 'string' || id === '' || !runs.has(id)) return { found: false }
+      void dispose(id)
+      return { found: true, id }
+    },
+    killByCallId(callId) {
+      if (typeof callId !== 'string' || callId === '') return { found: false }
+      for (const run of runs.values()) {
+        if (run.callId === callId) {
+          void dispose(run.id)
+          return { found: true, id: run.id }
+        }
+      }
+      for (const entry of pending.values()) {
+        if (entry.callId === callId) {
+          entry.cancelled = true
+          return { found: true, pending: true }
+        }
+      }
+      return { found: false }
+    },
+    clear() {
+      for (const entry of pending.values()) entry.cancelled = true
+      pending.clear()
+      for (const run of runs.values()) {
+        killed.add(run.id)
+        try {
+          void run.activation?.dispose?.()
+        } catch {
+          /* ignore */
+        }
+      }
+      runs.clear()
+    },
+  }
+}
+
+/**
+ * shim 运行时在 $DSH_HOME 下的展开目录。
+ *
+ * cordis.patch.yml 里 provider 的 args 用 !!js 读 process.env.DSH_HOME 拼出这个路径，
+ * 所以插件装在哪里都不影响 provider 找到 shim；这里在启动时把 shim 及其两个相对依赖
+ * 复制过去（内容相同就跳过），保证首次调用前文件就绪。
+ */
+const RUNTIME_FILES = ['shim.mjs', 'settings.mjs', 'live-log.mjs']
+
+function prepareRuntime(log) {
+  try {
+    const sourceDir = join(dirname(fileURLToPath(import.meta.url)), 'lib')
+    const targetDir = join(dirname(settingsPath()), 'antigravity-runtime')
+    mkdirSync(targetDir, { recursive: true })
+    for (const name of RUNTIME_FILES) {
+      const source = readFileSync(join(sourceDir, name), 'utf8')
+      const target = join(targetDir, name)
+      let current
+      try {
+        current = readFileSync(target, 'utf8')
+      } catch {
+        current = undefined
+      }
+      if (current === source) continue
+      const temp = `${target}.${process.pid}.tmp`
+      writeFileSync(temp, source, 'utf8')
+      renameSync(temp, target)
+    }
+    log.info(`shim 运行时已展开到 ${targetDir}`)
+    return targetDir
+  } catch (error) {
+    log.warn(`展开 shim 运行时失败：${messageOf(error)}`)
+    return undefined
+  }
+}
+
+/** 追加一行启动日志到 $DSH_HOME/antigravity-subagent.log，写失败不抛。 */
+function createFileLog() {
+  let target
+  try {
+    target = join(dirname(settingsPath()), 'antigravity-subagent.log')
+  } catch {
+    return () => {}
+  }
+  return (line) => {
+    try {
+      mkdirSync(dirname(target), { recursive: true })
+      appendFileSync(target, `${new Date().toISOString()} ${line}\n`, 'utf8')
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function apply(ctx, _config) {
+  const fileLog = createFileLog()
+  const log = {
+    info: (message) => {
+      ctx.logger?.info?.(`[antigravity-subagent] ${message}`)
+      fileLog(`INFO ${message}`)
+    },
+    warn: (message) => {
+      ctx.logger?.warn?.(`[antigravity-subagent] ${message}`)
+      fileLog(`WARN ${message}`)
+    },
+  }
+
+  fileLog('BOOT apply() entered')
+  prepareRuntime(log)
+  // 额度查询失败时把原因写进 antigravity-subagent.log，便于排查宿主环境里 spawn agy 的问题。
+  setQuotaLogger((message) => log.warn(message))
+
+  /** 设置变更 → 披露层重算；gate 建好之前是空操作。 */
+  let notifyState = () => {}
+  const store = createStore(log, (sid) => notifyState(sid))
+  const runs = createRuns(log)
+  const disposers = []
+
+  const getSubagents = () => {
+    try {
+      const viaGet = typeof ctx.get === 'function' ? ctx.get('subagents', false) : undefined
+      return viaGet ?? ctx.subagents
+    } catch {
+      return undefined
+    }
+  }
+
+  let toolState = 'unknown'
+  try {
+    const tool = createAntigravityTool({ getSubagents, store, runs, log })
+    const disposeTool = ctx.tools.register(tool)
+    if (typeof disposeTool === 'function') disposers.push(disposeTool)
+    toolState = 'ok'
+    log.info('已注册 antigravity 工具')
+  } catch (error) {
+    toolState = `failed: ${messageOf(error)}`
+    log.warn(`注册 antigravity 工具失败：${messageOf(error)}`)
+  }
+
+  // 进度快照工具：只读运行表 + 实时日志，给主会话一个「后台任务跑到哪了」的入口。
+  // 单独注册（不改 antigravity 的参数语义）；披露层与开关绑定，见下面的 toolNames。
+  let statusState = 'unknown'
+  try {
+    const statusTool = createStatusTool({ runs, log })
+    const disposeStatus = ctx.tools.register(statusTool)
+    if (typeof disposeStatus === 'function') disposers.push(disposeStatus)
+    statusState = 'ok'
+    log.info(`已注册 ${STATUS_TOOL_NAME} 工具`)
+  } catch (error) {
+    statusState = `failed: ${messageOf(error)}`
+    log.warn(`注册 ${STATUS_TOOL_NAME} 工具失败：${messageOf(error)}`)
+  }
+
+  let disclosureState = 'unknown'
+  try {
+    const disclosure = createDisclosure(ctx, { store, log, toolNames: ['antigravity', STATUS_TOOL_NAME] })
+    notifyState = (sid) => disclosure.resync(sid)
+    disclosureState = 'ok'
+    log.info('披露层已就绪：antigravity / antigravity_status 按会话开关决定是否进模型上下文')
+  } catch (error) {
+    disclosureState = `failed: ${messageOf(error)}`
+    log.warn(`披露层挂载失败（工具将始终可见）：${messageOf(error)}`)
+  }
+
+  let routeState = 'unknown'
+  try {
+    const disposeRoutes = mountStateRoutes(ctx, { store, runs, log })
+    if (typeof disposeRoutes === 'function') disposers.push(disposeRoutes)
+    routeState = 'ok'
+    log.info('状态接口已交给 webServer 挂载')
+  } catch (error) {
+    routeState = `failed: ${messageOf(error)}`
+    log.warn(`挂载状态接口失败：${messageOf(error)}`)
+  }
+
+  fileLog(`BOOT tool=${toolState} status=${statusState} disclosure=${disclosureState} routes=${routeState} subagents=${typeof getSubagents()?.startActivation === 'function'}`)
+
+  ctx.effect(() => () => {
+    fileLog('SHUTDOWN disposing')
+    try {
+      runs.clear()
+    } catch {
+      /* ignore */
+    }
+    while (disposers.length > 0) {
+      const dispose = disposers.pop()
+      try {
+        dispose?.()
+      } catch {
+        /* ignore */
+      }
+    }
+  })
+}

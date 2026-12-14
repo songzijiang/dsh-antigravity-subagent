@@ -1,0 +1,29 @@
+# dsh-antigravity-subagent bundle
+#
+# 两条条目：
+#   1) subagent-acp-antigravity —— 官方 @deepseek-ai/dsh-subagent-acp，注册 provider 名 antigravity；
+#      command/args 启动的是我们的 shim：它负责 NDJSON ↔ Content-Length 分帧转码、注入 --model、
+#      按设置应答 session/request_permission，以及按 DSH 会话 id 做会话粘滞（通过 session/load
+#      续接上次 agy 对话，传 fresh=true 时跳过）。
+#   2) dsh-antigravity-subagent —— 本插件宿主半边：设置文件、antigravity 工具、HTTP 数据面。
+#
+# 为什么不写死插件目录：provider 的 args 用 !!js 在激活时读进程环境拼路径，指向
+# $DSH_HOME/antigravity-runtime/shim.mjs；宿主半边 apply 时把 shim 和它的两个相对依赖
+# （settings.mjs、live-log.mjs）展开到那里。这样插件装在哪、用 link 还是 npm 安装都不影响。
+#
+# 可按需改：
+#   command       跑 shim 的 node（默认 node，需 Node 20+）
+#   env.ANTIGRAVITY_AGY   覆盖 agy.exe 路径（默认 ~/.gemini/bin/agy.exe）
+#   permission    这里写 reject 只是兜底；实际决策由 shim 按设置文件应答
+- insert:
+    - id: subagent-acp-antigravity
+      name: '@deepseek-ai/dsh-subagent-acp'
+      config:
+        providerName: antigravity
+        command: node
+        args:
+          - !!js "((process.env.DSH_HOME || (process.env.USERPROFILE || process.env.HOME) + '/.dsh') + '/antigravity-runtime/shim.mjs')"
+        permission: reject
+    - id: dsh-antigravity-subagent
+      name: dsh-antigravity-subagent
+      config: {}

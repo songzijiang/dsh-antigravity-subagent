@@ -1,0 +1,67 @@
+{
+  "name": "dsh-antigravity-subagent",
+  "version": "0.1.0",
+  "description": "把本机 Antigravity CLI（agy acp）接成 DSH 的 ACP 子代理：对话窗口图标控制开关/权限/模型，支持同会话续接，失败带原因交回主会话",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "antigravity",
+    "acp",
+    "subagent"
+  ],
+  "author": "dsh-antigravity-subagent contributors",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "meta": {
+    "title": "Antigravity 子代理",
+    "description": "把 Antigravity CLI 作为 ACP 子代理接入 DSH，输入框图标控制开关、权限与模型；支持同会话续接，ACP 不可用或失败时带原因交回主会话接手。"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-subagent-acp": ">=0.2.2-rc.5 <0.3.0-0"
+  },
+  "files": [
+    "index.js",
+    "lib/settings.mjs",
+    "lib/shim.mjs",
+    "lib/live-log.mjs",
+    "lib/delegate.mjs",
+    "lib/gate.mjs",
+    "lib/status.mjs",
+    "lib/routes.mjs",
+    "lib/quota.mjs",
+    "lib/http-utils.mjs",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/songzijiang/dsh-antigravity-subagent.git"
+  }
+}

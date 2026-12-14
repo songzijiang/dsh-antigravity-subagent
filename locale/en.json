@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity subagent",
+    "description": "Drives the local Antigravity CLI as an ACP subagent. The composer icon controls the switch, tool permission, and model; supports per-session resume and hands the task back to the main session with the reason on ACP failure."
+  }
+}
