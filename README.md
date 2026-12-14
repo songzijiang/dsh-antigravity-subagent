@@ -7,7 +7,7 @@
 - 已安装 Google Antigravity CLI（`agy`）并完成静默登录（本插件不处理认证流程）。
 - 已安装 **Node.js 20+**，且 `node` 命令在系统 `PATH` 中可用（`node` 用于启动 `$DSH_HOME/antigravity-runtime/shim.mjs`）。
 - **当前仅支持 Windows**：`agyExecutable()` 先按 `PATH` 解析 `agy`（安装脚本已把 `~/.gemini/bin` 或 `%LOCALAPPDATA%\agy\bin` 加进 PATH），找不到再回退到 `~/.gemini/bin/agy.exe`；也可用环境变量 `ANTIGRAVITY_AGY` 强制指定。
-- DSH 宿主 profile 中需安装与宿主同版本的 `@deepseek-ai/dsh-subagent-acp`（满足 `>=0.2.2-rc.5 <0.3.0-0`）。
+- DSH 宿主 profile 中需安装与宿主同版本的 `@deepseek-ai/dsh-subagent-acp`（支持 DSH `0.2.2-rc.5`–`0.3.x`，本插件 `engines.dsh` 范围 `>=0.2.2-rc.5 <0.4.0-0`）。
 
 ## 它做什么
 
@@ -137,7 +137,7 @@ provider 的 `args` 不写死插件目录：`cordis.patch.yml` 里用 `!!js` 在
 
 ## 安装
 
-先满足上述[前置条件](#前置条件)，并确保当前 DSH profile 已安装与宿主同版本的 `@deepseek-ai/dsh-subagent-acp`（`>=0.2.2-rc.5 <0.3.0-0`）。
+先满足上述[前置条件](#前置条件)，并确保当前 DSH profile 已安装与宿主同版本的 `@deepseek-ai/dsh-subagent-acp`（支持 DSH `0.2.2-rc.5`–`0.3.x`，本插件 `engines.dsh` 范围 `>=0.2.2-rc.5 <0.4.0-0`）。
 
 ```bash
 git clone https://github.com/songzijiang/dsh-antigravity-subagent.git
