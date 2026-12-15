@@ -148,19 +148,35 @@ provider 的 `args` 不写死插件目录：`cordis.patch.yml` 里用 `!!js` 在
 
 先满足上述[前置条件](#前置条件)，并确保当前 DSH profile 已安装与宿主同版本的 `@deepseek-ai/dsh-subagent-acp`（支持 DSH `0.2.2-rc.5`–`0.3.x`，本插件 `engines.dsh` 范围 `>=0.2.2-rc.5 <0.4.0-0`）。
 
+**方式一：从 npm 安装（推荐，支持自动更新）**
+
+- **桌面版（desktop profile）**：桌面版 profile 由 Electron 独占管理（命令行 `dsh plugin --profile desktop` 会被拒绝）。在 DSH 插件页直接安装 `dsh-antigravity-subagent`，或在 DSH 中执行：
+
+  ```text
+  plugin_manager(action="install_bundle", target="dsh-antigravity-subagent")
+  ```
+
+- **非桌面 profile（命令行）**：
+
+  ```bash
+  dsh plugin --profile <name> add dsh-antigravity-subagent
+  ```
+
+如需锁定版本，把包名写成 `dsh-antigravity-subagent@<版本>` 即可。只有 npm registry 安装会启用[自动更新](#自动更新)。
+
+**方式二：本地源码安装（开发调试）**
+
 ```bash
 git clone https://github.com/songzijiang/dsh-antigravity-subagent.git
 ```
 
-**方式一：DSH 插件管理器（桌面版）**
-
-桌面版 profile 由 Electron 独占管理，在 dsh 里执行：
+在 DSH 桌面版中执行（非桌面 profile 可用 `dsh plugin --profile <name> add link:<克隆目录的绝对路径>`）：
 
 ```text
 plugin_manager(action="install_bundle", target="link:<克隆目录的绝对路径>")
 ```
 
-**方式二：手动配置 profile**
+**方式三：手动配置 profile**
 
 1. 在 profile 的 `package.json` 依赖中加入 `dsh-antigravity-subagent` 以及与宿主同版本的 `@deepseek-ai/dsh-subagent-acp`（本地开发用 `link:` 协议指向本项目目录）。
 2. 在 `dsh.profile.bundles` 里加入 `dsh-antigravity-subagent`。
