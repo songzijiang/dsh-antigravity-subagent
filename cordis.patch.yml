@@ -26,10 +26,3 @@
         permission: reject
     - id: dsh-antigravity-subagent
       name: dsh-antigravity-subagent
-      config:
-        # ---- 插件自身自动更新（npm registry 安装时生效）----
-        # 定时检查 npm 上的新版本，只装声明 bundle、稳定、未弃用且兼容当前 DSH 的最新版；
-        # 通过 DSH 官方 pluginManager.updateBundle 完成（失败自动恢复旧版本）。
-        # link:/本地路径、Git 安装不参与；autoUpdate: false 只检查提示不自动安装。
-        autoUpdate: true
-        updateCheckIntervalMs: 21600000

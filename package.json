@@ -1,6 +1,6 @@
 {
   "name": "dsh-antigravity-subagent",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "把本机 Antigravity CLI（agy acp）接成 DSH 的 ACP 子代理：对话窗口图标控制开关/权限/模型，支持同会话续接，失败带原因交回主会话",
   "keywords": [
     "dsh",
@@ -48,7 +48,6 @@
     "lib/routes.mjs",
     "lib/quota.mjs",
     "lib/http-utils.mjs",
-    "lib/auto-update.mjs",
     "lib/agy-category.mjs",
     "lib/client.js",
     "cordis.patch.yml",
