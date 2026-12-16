@@ -177,8 +177,34 @@ function createRuns(log) {
   const runs = new Map()
   const pending = new Map()
   const killed = new Set()
+  /** 刚结束的运行：供进度日志接口把 callId 映射回它自己的日志偏移窗口。 */
+  const recent = new Map()
+  const RECENT_LIMIT = 128
+  const RECENT_TTL_MS = 60 * 60 * 1000
   let seq = 0
   let pendingSeq = 0
+
+  const remember = (run) => {
+    if (!run || typeof run !== 'object') return
+    const now = Date.now()
+    recent.delete(run.id)
+    recent.set(run.id, {
+      id: run.id,
+      sid: run.sid,
+      callId: run.callId,
+      liveOffset: run.liveOffset,
+      endedAt: now,
+      runTag: run.runTag,
+    })
+    for (const [id, item] of recent) {
+      if (now - item.endedAt > RECENT_TTL_MS) recent.delete(id)
+    }
+    while (recent.size > RECENT_LIMIT) {
+      const first = recent.keys().next().value
+      if (first === undefined) break
+      recent.delete(first)
+    }
+  }
 
   const dispose = async (id) => {
     const run = runs.get(id)
@@ -190,6 +216,7 @@ function createRuns(log) {
       log?.warn?.(`终止运行失败：${messageOf(error)}`)
     }
     runs.delete(id)
+    remember(run)
     // 不能在这里清 killed：delegate 的 await 恢复后还要 consumeKilled(id) 判断
     // 「是手动终止还是真失败」，这里先删会让终止 100% 被当成失败、让主会话重做。
     // killed 由 consumeKilled 消费；无人消费时也只是内存里一个字符串，随 remove 一起失联。
@@ -248,11 +275,33 @@ function createRuns(log) {
         mode: meta?.mode === 'async' || meta?.mode === 'blocking' ? meta.mode : '',
         liveOffset: Number.isFinite(liveOffset) && liveOffset >= 0 ? liveOffset : -1,
         promptHead: typeof meta?.promptHead === 'string' ? meta.promptHead.trim() : '',
+        runTag: typeof meta?.runTag === 'string' && /^[a-z0-9]{6,16}$/.test(meta.runTag) ? meta.runTag : '',
       })
       return id
     },
     remove(id) {
-      if (typeof id === 'string') runs.delete(id)
+      if (typeof id !== 'string') return
+      const run = runs.get(id)
+      if (run !== undefined) remember(run)
+      runs.delete(id)
+    },
+    /** 按 callId + 会话定位活跃或刚结束的运行（日志按偏移过滤用）。 */
+    locate(callId, sid) {
+      if (typeof callId !== 'string' || callId === '' || typeof sid !== 'string') return undefined
+      for (const run of runs.values()) {
+        if (run.callId === callId && run.sid === sid) return run
+      }
+      for (const run of recent.values()) {
+        if (run.callId === callId && run.sid === sid) return run
+      }
+      return undefined
+    },
+    /** 活跃与 recently-finished 运行的全部 liveOffset，供日志窗口计算上界。 */
+    offsets() {
+      const out = []
+      for (const run of runs.values()) out.push(Number(run.liveOffset))
+      for (const run of recent.values()) out.push(Number(run.liveOffset))
+      return out.filter((value) => Number.isFinite(value) && value >= 0)
     },
     list(sid) {
       const all = [...runs.values()]
@@ -269,6 +318,7 @@ function createRuns(log) {
         mode: run.mode,
         liveOffset: run.liveOffset,
         promptHead: run.promptHead,
+        runTag: run.runTag,
       }))
     },
     consumeKilled(id) {
@@ -277,21 +327,23 @@ function createRuns(log) {
       return true
     },
     dispose,
-    killById(id) {
+    killById(id, sid = '') {
       if (typeof id !== 'string' || id === '' || !runs.has(id)) return { found: false }
+      const run = runs.get(id)
+      if (typeof sid !== 'string' || run.sid !== sid) return { found: false }
       void dispose(id)
       return { found: true, id }
     },
-    killByCallId(callId) {
+    killByCallId(callId, sid = '') {
       if (typeof callId !== 'string' || callId === '') return { found: false }
       for (const run of runs.values()) {
-        if (run.callId === callId) {
+        if (run.callId === callId && run.sid === sid) {
           void dispose(run.id)
           return { found: true, id: run.id }
         }
       }
       for (const entry of pending.values()) {
-        if (entry.callId === callId) {
+        if (entry.callId === callId && entry.sid === sid) {
           entry.cancelled = true
           return { found: true, pending: true }
         }

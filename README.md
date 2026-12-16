@@ -34,7 +34,7 @@
 | `claude` | Claude Code | `claude`（PATH）或 `ANTIGRAVITY_CLAUDE` | `claude -p --output-format stream-json` |
 
 - 三个引擎共用工具、开关、权限设置和实时进度卡片；模型与思考强度按引擎分别记住（`model` 对应 agy，`codexModel`/`codexEffort` 与 `claudeModel`/`claudeEffort` 对应另两个引擎）。
-- 权限：`allow` 映射为 Codex `--dangerously-bypass-approvals-and-sandbox` / Claude `bypassPermissions`（无确认执行，危险）；`reject` 映射为 Codex 只读沙箱 / Claude `dontAsk`。
+- 权限：**默认 `reject`**（Codex 只读沙箱 / Claude `dontAsk`）；只有显式选择 `allow` 才会映射为 Codex `--dangerously-bypass-approvals-and-sandbox` / Claude `bypassPermissions`（无确认执行，危险）。未知/缺失的权限值一律按 `reject`。
 - 模型选择：agy 来自 `agy models`；Codex 来自 `codex debug models`（当前生效的目录，含各模型支持的思考强度）；Claude 合并 `~/.claude/settings.json` 的模型值与 DeepSeek `/models`，没有可用数据时回退到 `sonnet`/`opus`/`haiku`。面板可选「跟随默认」、列表内的模型或手动输入模型 ID（支持 Claude 的 `[1M]` 后缀），思考强度随所选模型的支持范围更新。
 - 启动方式：Codex 优先直接解析 `@openai/codex` 自带的原生可执行文件（不再经 `codex.js` 二次 spawn），Windows 上查模型、查额度和运行都不会弹控制台窗；找不到原生平台包时回退到 `codex.js`。
 - 额度显示：按当前引擎实际接入的服务商显示——agy 走原有 `/quota`；Codex 官方账号走 app-server 的 `account/rateLimits/read`；Claude 官方账号读取 Claude Code 写入 `~/.claude.json` 的 `cachedUsageUtilization`（超过 24 小时、账号不匹配或所有窗口都已重置时不展示旧数据，并提示去 Claude Code 里执行 `/usage` 刷新）；Codex 或 Claude 的 provider 指向 DeepSeek API 时，显示该 DeepSeek 账户的余额（`/user/balance`），卡片注明当前引擎经 DeepSeek API 接入。API Key 按量计费不显示订阅窗口，第三方网关没有额度接口时显示中性提示。额度只用于显示，不参与预检拦截；查询结果缓存 10 分钟并可手动刷新（失败保留旧值）。API key 只在后端读取后用于对应接口，不写日志、不返回前端。
@@ -65,7 +65,7 @@
 plugin_manager(action="install_bundle", target="dsh-multi-subagent")
 ```
 
-或在 DSH 插件页安装 `dsh-multi-subagent`（锁定版本可写 `dsh-multi-subagent@0.4.1`）。非桌面 profile 可用 `dsh plugin --profile <name> add dsh-multi-subagent`。从旧包升级时先卸载 `dsh-antigravity-subagent`（或离线一次性替换 profile 依赖与 bundles），再安装 `dsh-multi-subagent`，只保留一个，然后完全重启 DSH。
+或在 DSH 插件页安装 `dsh-multi-subagent`（锁定版本可写 `dsh-multi-subagent@0.4.2`）。非桌面 profile 可用 `dsh plugin --profile <name> add dsh-multi-subagent`。从旧包升级时先卸载 `dsh-antigravity-subagent`（或离线一次性替换 profile 依赖与 bundles），再安装 `dsh-multi-subagent`，只保留一个，然后完全重启 DSH。
 
 开发调试可用 `link:<仓库绝对路径>` 安装本仓库；仓库没有本地 `node_modules` 时，三个 ACP 子路径会自动从当前 DSH profile 解析已安装的 `@deepseek-ai/dsh-subagent-acp`，不必在仓库里另装一份。仓库地址为 <https://github.com/songzijiang/dsh-multi-subagent>。
 
@@ -74,7 +74,17 @@ plugin_manager(action="install_bundle", target="dsh-multi-subagent")
 - 宿主 `apply` 会把 shim 及其依赖展开到 `$DSH_HOME/antigravity-runtime/`；provider 的 `args` 在激活时用 `DSH_HOME` 拼路径，所以 npm / link 两种安装方式都不依赖仓库路径。
 - 设置是全局一份 + 每会话副本：会话首次读取时固定，之后别的会话改全局不影响它。`POST /api/dsh-multi-subagent/state` 的修改会写入全局，并同步当前会话副本。
 - 前端数据面：`/api/dsh-multi-subagent/state`、`/runs`、`/events`、`/quota`（仅 agy 使用）。
-- 实时日志默认写 `$DSH_HOME/antigravity-live.log`（脱敏后落盘，超过 2MB 滚动保留尾部 1MB）；原始 ACP 报文日志 `acpLog` 默认关闭。
+- 实时日志默认写 `$DSH_HOME/antigravity-live.log`（脱敏后落盘，超过 2MB 滚动保留尾部 1MB）；原始 ACP 报文日志 `acpLog` 默认关闭。日志、设置与会话映射文件在 POSIX 下以 0600 创建。
+
+## 0.4.2 安全与隐私加固
+
+- **默认权限收紧**：权限默认从 `allow` 改为 `reject`，缺失/损坏值也按 `reject` 处理。之前已经在设置里显式保存 `allow` 的保持不变，请在面板确认自己确实需要无沙箱运行。
+- **日志脱敏**：覆盖环境变量式键名（如 `DEEPSEEK_API_KEY=`、`ANTHROPIC_AUTH_TOKEN=`）、Authorization/Cookie Header、URL 里的 `user:pass@`/query token、常见裸密钥（`sk-`/`ghp_`/`AIza`/JWT 等）和 PEM 私钥；CLI 错误输出、额度解析错误回传前也过同一套脱敏。
+- **跨会话隔离**：实时日志按每次运行的随机 `runTag` 标注（行尾 `[run:...]`）并精确过滤，无 tag 的旧记录才回退到 `sid+callId` 的偏移窗口；不会把别会话/别任务的思考与工具参数显示到当前卡片。`/runs` 不再返回 `promptHead`、`/state` 不再返回所有会话的 `usage`；kill 校验会话归属；`ext_subagent_status` 只读本会话的运行。
+- **HTTP 校验**：拒绝缺失 `Host` 的请求；`Origin`/`Referer` 存在时必须与请求 `Host` 同端口，避免同机其他本地端口的页面调用这些接口。
+- **asar 补丁安全**：写前必须有同版本备份；用独占锁文件防止多个进程同时改写；读不到 DSH 版本时拒绝写入。
+- **进程边界**：shim 终止时杀进程树（Windows）；协议缓冲超过 32MB 立刻中止，避免异常输出拖垮宿主。
+- **发布门禁**：GitHub Actions 固定到 commit SHA 与精确 npm 版本，`npm publish` 前校验 tag 与 `package.json` 版本一致并运行三套自测。
 
 ## 已知限制
 

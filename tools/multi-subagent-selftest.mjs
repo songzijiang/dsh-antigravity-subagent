@@ -21,10 +21,20 @@ import {
   normalizeDeepSeekBalance,
   handleCodexQuotaRpcMessage,
 } from '../lib/cli-quota.mjs'
-import { CODEX_PLATFORM_TARGETS, buildChildEnv, resolveCodexCommand } from '../lib/engines.mjs'
+import { CODEX_PLATFORM_TARGETS, buildChildEnv, resolveClaudeCommand, resolveCodexCommand } from '../lib/engines.mjs'
 import { loadOfficialAcp } from '../lib/acp-loader.mjs'
+import { verifyLocalRequest } from '../lib/http-utils.mjs'
 import { hintTextFor, promptPresetInfo, PROMPT_PRESETS } from '../lib/prompts.mjs'
-import { ENGINE_EFFORT_OPTIONS, isValidEngineEffort, isValidModelId } from '../lib/settings.mjs'
+import { sanitize } from '../lib/live-log.mjs'
+import {
+  ENGINE_EFFORT_OPTIONS,
+  clearSessionOverride,
+  isValidEngineEffort,
+  isValidModelId,
+  normalizeSettings,
+  readSessionOverride,
+  writeSessionOverride,
+} from '../lib/settings.mjs'
 import { createStatusTool } from '../lib/status.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -56,7 +66,7 @@ console.log('dsh-multi-subagent 自测')
 
 check('包名/版本/元数据与发布文件清单', () => {
   assert.equal(pkg.name, 'dsh-multi-subagent')
-  assert.equal(pkg.version, '0.4.1')
+  assert.equal(pkg.version, '0.4.2')
   assert.equal(pkg.meta.title, '多引擎子代理')
   assert.equal(pkg.repository.url, 'git+https://github.com/songzijiang/dsh-multi-subagent.git')
   assert.ok(pkg.files.includes('lib/identity.mjs'))
@@ -436,6 +446,7 @@ check('Codex 原生二进制优先于 codex.js，子进程环境按入口设置'
   const dir = mkdtempSync(join(tmpdir(), 'dsh-multi-codex-'))
   const savedPath = process.env.PATH
   const savedOverride = process.env.ANTIGRAVITY_CODEX
+  const savedClaudeOverride = process.env.ANTIGRAVITY_CLAUDE
   const savedElectron = process.env.ELECTRON_RUN_AS_NODE
   try {
     const js = join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
@@ -461,11 +472,24 @@ check('Codex 原生二进制优先于 codex.js，子进程环境按入口设置'
     process.env.ELECTRON_RUN_AS_NODE = '1'
     assert.equal(buildChildEnv(resolved).ELECTRON_RUN_AS_NODE, undefined)
     assert.equal(buildChildEnv({ command: process.execPath, args: [js] }).ELECTRON_RUN_AS_NODE, '1')
+
+    const claudeDir = join(dir, 'claude-native')
+    mkdirSync(claudeDir, { recursive: true })
+    const claudeExe = join(claudeDir, process.platform === 'win32' ? 'claude.exe' : 'claude')
+    writeFileSync(claudeExe, '')
+    delete process.env.ANTIGRAVITY_CLAUDE
+    process.env.PATH = claudeDir
+    const claude = resolveClaudeCommand()
+    assert.ok(claude !== null)
+    assert.equal(claude.command, claudeExe)
+    assert.deepEqual(claude.args, [])
   } finally {
     if (savedPath === undefined) delete process.env.PATH
     else process.env.PATH = savedPath
     if (savedOverride === undefined) delete process.env.ANTIGRAVITY_CODEX
     else process.env.ANTIGRAVITY_CODEX = savedOverride
+    if (savedClaudeOverride === undefined) delete process.env.ANTIGRAVITY_CLAUDE
+    else process.env.ANTIGRAVITY_CLAUDE = savedClaudeOverride
     if (savedElectron === undefined) delete process.env.ELECTRON_RUN_AS_NODE
     else process.env.ELECTRON_RUN_AS_NODE = savedElectron
     rmSync(dir, { recursive: true, force: true })
@@ -526,6 +550,81 @@ check('DeepSeek 余额不再声称 Codex / Claude 共享账户', () => {
   assert.ok(!readme.includes('共享余额'))
 })
 
+check('日志脱敏覆盖环境变量、Header/Cookie、URL token、裸密钥与 PEM', () => {
+  const cases = [
+    ['DEEPSEEK_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456', 'DEEPSEEK_API_KEY=****'],
+    ['ANTHROPIC_AUTH_TOKEN=abcdefghijklmnopqrstuvwxyz', 'ANTHROPIC_AUTH_TOKEN=****'],
+    ['Cookie: sessionid=abcdef123456; csrf=zzzz', 'Cookie: ****'],
+    ['https://example.com/cb?access_token=abcdefghijklmnop&x=1', 'https://example.com/cb?access_token=****&x=1'],
+    ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: ****'],
+    ['cli --token mysecret123', 'cli --token ****'],
+    ['cli --api-key abcd123456', 'cli --api-key ****'],
+    ['sk-ant-api03-abcdefghijklmnopqrstuvwxyz', '****'],
+    ['ghp_abcdefghijklmnopqrstuvwxyz0123456789', '****'],
+    ['password = hunter2hunter2', 'password = ****'],
+    [
+      '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n-----END PRIVATE KEY-----',
+      '[redacted private key]',
+    ],
+  ]
+  for (const [input, expected] of cases) assert.equal(sanitize(input), expected)
+  const json = sanitize('{"api_key":"abc\\"defghij"}')
+  assert.ok(json.includes('"api_key"'))
+  assert.ok(!json.includes('defghij'))
+  const escapedJson = sanitize('{\\"api_key\\":\\"mysecret123\\",\\"model\\":\\"gpt-5\\"}')
+  assert.ok(!escapedJson.includes('mysecret123'))
+  assert.ok(escapedJson.includes('model'), '转义 JSON 中后续字段不应被整行吞掉')
+  assert.equal(sanitize('monkey = banana'), 'monkey = banana')
+  assert.equal(sanitize('token count: 12'), 'token count: 12')
+})
+
+check('未知或缺失 permission 时默认 reject，显式 allow 才放行', () => {
+  assert.equal(normalizeSettings({}).permission, 'reject')
+  assert.equal(normalizeSettings({ permission: 'bogus' }).permission, 'reject')
+  assert.equal(normalizeSettings({ permission: 'allow' }).permission, 'allow')
+  assert.equal(normalizeSettings({ permission: 'reject' }).permission, 'reject')
+})
+
+check('会话覆盖保留合法 runTag，非法 runTag 归空', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-multi-settings-'))
+  const savedHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dir
+  try {
+    writeSessionOverride({ enabled: true, engine: 'codex', permission: 'allow', sid: 's1', runTag: 'abc123def456' })
+    assert.equal(readSessionOverride().runTag, 'abc123def456')
+    writeSessionOverride({ runTag: '../../evil tag' })
+    assert.equal(readSessionOverride().runTag, '')
+  } finally {
+    clearSessionOverride()
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+check('本地 HTTP 验权：空 Host 拒绝，Origin/Referer 必须同 host:port', () => {
+  const verify = (headers, method = 'GET') =>
+    verifyLocalRequest(
+      {
+        method,
+        headers: { host: '127.0.0.1:56458', 'sec-fetch-site': 'same-origin', ...headers },
+        socket: { remoteAddress: '127.0.0.1' },
+      },
+      { requireJson: true },
+    )
+  assert.equal(verify({}).ok, true)
+  assert.equal(verify({ host: '' }).ok, false)
+  assert.equal(verify({ host: 'evil.example' }).ok, false)
+  assert.equal(verify({ origin: 'http://localhost:3000' }).ok, false)
+  assert.equal(verify({ referer: 'http://127.0.0.1:9999/x' }).ok, false)
+  assert.equal(verify({ origin: 'http://127.0.0.1:56458' }).ok, true)
+  assert.equal(verify({ referer: 'http://127.0.0.1:56458/x' }).ok, true)
+  assert.equal(verify({ 'sec-fetch-site': 'cross-site' }).ok, false)
+  assert.equal(verify({ 'content-type': 'application/json' }, 'POST').ok, true)
+  assert.equal(verify({ 'content-type': 'application/json', origin: 'http://localhost:3000' }, 'POST').ok, false)
+  assert.equal(verify({}, 'POST').ok, false)
+})
+
 check('Codex app-server RPC 状态机：初始化错误、握手与额度响应', () => {
   const sent = []
   let final = null
@@ -559,6 +658,143 @@ check('Codex app-server RPC 状态机：初始化错误、握手与额度响应'
   const normalized = normalizeCodexRateLimits(final.result)
   assert.equal(normalized.ok, true)
   assert.equal(normalized.groups[0].buckets[0].label, '5h')
+})
+
+await checkAsync('HTTP 路由：/events 按 callId 窗口隔离，/runs 不出 promptHead，/state 不泄全量 usage', async () => {
+  const { mountStateRoutes, STATE_PATH, RUNS_PATH, EVENTS_PATH } = await import('../lib/routes.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-multi-routes-'))
+  const logFile = join(dir, 'live.log')
+  const a1 = '10:00:00 [启动] agy pid=1'
+  const a2 = '10:00:01 [工具] task-A'
+  const b1 = '10:00:02 [启动] codex pid=2'
+  const b2 = '10:00:03 [工具] task-B'
+  const a3 = '10:00:04 [工具] task-A-late'
+  writeFileSync(logFile, [a1, a2, b1, b2, a3].join('\n') + '\n')
+  const startB = Buffer.byteLength([a1, a2].join('\n') + '\n')
+  const runs = [
+    {
+      id: 'run-a', callId: 'call-a', sid: 'sess-a', liveOffset: 0, promptHead: 'secret prompt a',
+      title: 'A', name: 'agy', engine: 'antigravity', startedAt: 1, mode: 'blocking',
+    },
+    {
+      id: 'run-b', callId: 'call-b', sid: 'sess-b', liveOffset: startB, promptHead: 'secret prompt b',
+      title: 'B', name: 'codex', engine: 'codex', startedAt: 2, mode: 'blocking',
+    },
+  ]
+  const lookupRuns = [...runs]
+  const fakeRuns = {
+    // 模拟 active 只剩 run-a，run-b 已结束但在 recent 保留期（只通过 offsets()/locate() 可见）。
+    list: (sid) => runs.filter((run) => run.id === 'run-a' && (sid === '' || run.sid === sid)),
+    locate: (callId, sid) => lookupRuns.find((run) => run.callId === callId && run.sid === sid),
+    offsets: () => lookupRuns.map((run) => run.liveOffset),
+  }
+  const global = {
+    enabled: true, engine: 'codex', permission: 'allow', models: [],
+    usage: { 'sess-a': { runs: 2 }, 'sess-other': { runs: 9 } },
+  }
+  const store = {
+    global: () => global,
+    forSession: () => ({ enabled: true, engine: 'codex', permission: 'allow' }),
+    usage: (sid) => ({ runs: sid === 'sess-a' ? 2 : 0 }),
+  }
+  const handlers = {}
+  const ctx = {
+    get(name) {
+      if (name === 'webServer') {
+        return {
+          register(route) {
+            handlers[route.path] = route.handler
+            return () => {}
+          },
+        }
+      }
+      return undefined
+    },
+    inject() {
+      return () => {}
+    },
+  }
+  const dispose = mountStateRoutes(ctx, { store, runs: fakeRuns, log: { warn() {}, info() {} } })
+  const savedLogPath = process.env.ANTIGRAVITY_LIVE_LOG
+  process.env.ANTIGRAVITY_LIVE_LOG = logFile
+  try {
+    const call = (handler, url) =>
+      new Promise((resolve, reject) => {
+        const res = {
+          statusCode: 0,
+          setHeader() {},
+          end(chunk) {
+            try {
+              resolve({ status: this.statusCode, body: JSON.parse(String(chunk)) })
+            } catch (error) {
+              reject(error)
+            }
+          },
+        }
+        const req = {
+          method: 'GET',
+          url,
+          headers: { host: '127.0.0.1:56458', 'sec-fetch-site': 'same-origin' },
+          socket: { remoteAddress: '127.0.0.1' },
+        }
+        try {
+          Promise.resolve(handler(req, res)).catch(reject)
+        } catch (error) {
+          reject(error)
+        }
+      })
+    const scoped = await call(handlers[EVENTS_PATH], `/api/dsh-multi-subagent/events?sid=sess-a&callId=call-a&limit=100`)
+    assert.equal(scoped.body.ok, true)
+    assert.deepEqual(scoped.body.events, [a1, a2])
+    assert.ok(!scoped.body.events.join('\n').includes('task-B'))
+    const again = await call(
+      handlers[EVENTS_PATH],
+      `/api/dsh-multi-subagent/events?sid=sess-a&callId=call-a&offset=${scoped.body.offset}&limit=100`,
+    )
+    assert.deepEqual(again.body.events, [])
+    const wrongSid = await call(handlers[EVENTS_PATH], `/api/dsh-multi-subagent/events?sid=sess-b&callId=call-a&limit=100`)
+    assert.deepEqual(wrongSid.body.events, [])
+    assert.equal(wrongSid.body.notReady, true)
+
+    const list = await call(handlers[RUNS_PATH], '/api/dsh-multi-subagent/runs?sid=sess-a')
+    assert.equal(list.body.ok, true)
+    assert.equal(list.body.runs.length, 1)
+    assert.equal(list.body.runs[0].id, 'run-a')
+    assert.equal(list.body.runs[0].promptHead, undefined)
+
+    const state = await call(handlers[STATE_PATH], '/api/dsh-multi-subagent/state?sid=sess-a')
+    assert.equal(state.body.ok, true)
+    assert.equal(state.body.global.usage, undefined)
+    assert.equal(state.body.usage.runs, 2)
+
+    // runTag 精确隔离并发交错的日志（即使偏移窗口无法区分先后写入）。
+    writeFileSync(
+      logFile,
+      [
+        '10:01:00 [启动] A1 [run:aaaaaa]',
+        '10:01:01 [工具] B1 [run:bbbbbb]',
+        '10:01:02 [工具] A2 [run:aaaaaa]',
+        '10:01:03 [工具] B2 [run:bbbbbb]',
+        '10:01:04 [工具] A3 [run:aaaaaa]',
+        '',
+      ].join('\n'),
+    )
+    fakeRuns.locate = (callId, sid) =>
+      callId === 'tag-a' && sid === 'sess-a'
+        ? { id: 'tag-run', callId: 'tag-a', sid: 'sess-a', runTag: 'aaaaaa', liveOffset: 0 }
+        : undefined
+    const tagged = await call(handlers[EVENTS_PATH], '/api/dsh-multi-subagent/events?sid=sess-a&callId=tag-a&limit=100')
+    assert.deepEqual(tagged.body.events, ['10:01:00 [启动] A1', '10:01:02 [工具] A2', '10:01:04 [工具] A3'])
+    assert.ok(!tagged.body.events.join('\n').includes('[run:'))
+    const unscoped = await call(handlers[EVENTS_PATH], '/api/dsh-multi-subagent/events?limit=100')
+    assert.deepEqual(unscoped.body.events, [])
+    assert.equal(unscoped.body.notReady, true)
+  } finally {
+    if (savedLogPath === undefined) delete process.env.ANTIGRAVITY_LIVE_LOG
+    else process.env.ANTIGRAVITY_LIVE_LOG = savedLogPath
+    dispose?.()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 if (failures > 0) {

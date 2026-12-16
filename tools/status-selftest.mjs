@@ -176,18 +176,29 @@ try {
     const out = await tool.execute({ run: '不存在' }, execA)
     assert.equal(out.ok, true)
     assert.equal(out.kind, 'empty')
-    assert.match(out.summary, /当前在跑 2 个/)
+    assert.match(out.summary, /本会话没有匹配/)
   })
 
-  await checkAsync('别的会话在跑时标出归属，不冒充本会话', async () => {
+  await checkAsync('别的会话在跑时不泄露给本会话', async () => {
     const tool = createStatusTool({ runs: makeRuns([runA, runB]), log: {} })
     const out = await tool.execute({}, execOther)
-    // 本会话没在跑：仍然列出（agy 可能在别的窗口干活），但每个运行都要标出不是本会话。
     assert.equal(out.ok, true)
-    assert.equal(out.kind, 'runs')
-    assert.equal(out.runs.length, 2)
-    assert.match(out.summary, /会话 ses/)
-    assert.ok(!out.summary.includes('本会话'), '会话不匹配时不能标成「本会话」')
+    assert.equal(out.kind, 'empty')
+    assert.equal(out.runs.length, 0)
+    assert.ok(!out.summary.includes('审查 A'))
+    assert.ok(!out.summary.includes('审查 B'))
+    const byName = await tool.execute({ run: '审查 A' }, execOther)
+    assert.equal(byName.runs.length, 0)
+  })
+
+  await checkAsync('按单个任务过滤时仍用全部运行偏移定上界，不串读后启动任务的日志', async () => {
+    const other = { ...runB, id: 'child-other', sid: 'sess-other', title: '审查 Z', liveOffset: offsetA }
+    const tool = createStatusTool({ runs: makeRuns([runA, other]), log: {} })
+    const out = await tool.execute({ run: '审查 A' }, execA)
+    assert.equal(out.runs.length, 1)
+    assert.equal(out.runs[0].id, 'child-1')
+    assert.ok(!out.summary.includes('sync.mjs'), 'A 的日志窗口不能读到后启动任务写入的日志')
+    assert.equal(out.runs[0].toolCalls, 1)
   })
 
   await checkAsync('本会话有任务时只显示本会话的', async () => {
