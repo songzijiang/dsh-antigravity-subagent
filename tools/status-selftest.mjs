@@ -77,7 +77,8 @@ try {
 
   const runA = {
     id: 'child-1',
-    name: 'antigravity',
+    name: 'ext_subagent',
+    engine: 'antigravity',
     startedAt: Date.now() - 120_000,
     sid: 'sess-a',
     callId: 'call-1',
@@ -88,7 +89,8 @@ try {
   }
   const runB = {
     id: 'child-2',
-    name: 'antigravity',
+    name: 'ext_subagent',
+    engine: 'codex',
     startedAt: Date.now() - 30_000,
     sid: 'sess-a',
     callId: 'call-2',
@@ -101,12 +103,12 @@ try {
   const execA = { agent: { session: { id: 'sess-a' } } }
   const execOther = { agent: { session: { id: 'sess-other' } } }
 
-  console.log('antigravity_status 自测')
+  console.log('ext_subagent_status 自测')
 
   check('工具定义完整', () => {
     const tool = createStatusTool({ runs: makeRuns([]), log: {} })
-    assert.equal(tool.name, 'antigravity_status')
-    assert.equal(STATUS_TOOL_NAME, 'antigravity_status')
+    assert.equal(tool.name, 'ext_subagent_status')
+    assert.equal(STATUS_TOOL_NAME, 'ext_subagent_status')
     assert.equal(typeof tool.execute, 'function')
     assert.equal(tool.parameters.type, 'object')
     assert.equal(typeof tool.output.render, 'function')
@@ -132,6 +134,10 @@ try {
     const a = out.runs.find((one) => one.id === 'child-1')
     const b = out.runs.find((one) => one.id === 'child-2')
     assert.ok(a && b, '两个运行都应出现在结果里')
+    assert.match(out.summary, /Codex/)
+    assert.ok(!out.summary.includes('Antigravity 正在运行'))
+    assert.equal(a.engine, 'antigravity')
+    assert.equal(b.engine, 'codex')
 
     // A 只看第一段：1 次真实工具调用、用量 1200。
     assert.equal(a.toolCalls, 1, `A 的工具次数应为 1，实际 ${a.toolCalls}`)

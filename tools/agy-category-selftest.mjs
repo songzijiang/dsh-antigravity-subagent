@@ -8,7 +8,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
-  RULES, patchedText, inspectAgyCategory, applyAgyCategoryInPlace, revertAgyCategoryInPlace, ensureAgyCategory,
+  RULES, LEGACY_RULES, MARKER, LEGACY_MARKER, patchedText, restoreLegacyText,
+  inspectAgyCategory, applyAgyCategoryInPlace, revertAgyCategoryInPlace, ensureAgyCategory,
 } from '../lib/agy-category.mjs'
 
 // Electron-as-Node 会把 .asar 路径当虚拟目录；测试自己复制/清理副本时直接按真实文件走。
@@ -17,8 +18,20 @@ if (typeof process.noAsar !== 'undefined') process.noAsar = true
 // 1) 未打补丁的合成 bundle：所有锚点都在 → 可以打补丁，且每条规则的新文本出现
 const unpatched = RULES.map(r => `x${r.from}y`).join('\n')
 const patched = patchedText(unpatched)
-assert.ok(patched.includes('return`agySubagent`'))
+assert.ok(patched.includes(MARKER))
+assert.ok(!patched.includes(LEGACY_MARKER))
 for (const rule of RULES) assert.ok(patched.includes(rule.to), 'missing ' + rule.name)
+assert.ok(!patched.includes('agy子代理'), '旧文案不应出现在新补丁中')
+assert.ok(!patched.includes('agySubagent'), '旧分类键不应出现在新补丁中')
+
+// 1b) 旧版补丁 → 还原原始 bundle → 重新打新补丁
+const legacyPatched = LEGACY_RULES.reduce((text, rule) => text.replace(rule.from, rule.to), unpatched)
+assert.ok(legacyPatched.includes(LEGACY_MARKER))
+const restored = restoreLegacyText(legacyPatched)
+assert.equal(restored, unpatched)
+const migrated = patchedText(restored)
+assert.ok(migrated.includes(MARKER) && !migrated.includes(LEGACY_MARKER))
+assert.ok(migrated.includes('正在调用外部子代理') && migrated.includes('ext_subagent'))
 
 // 2) 缺一条锚点 → 抛错（不匹配的旧 DSH 不会被半写）
 const broken = RULES.slice(0, -1).map(r => r.from).join('\n')
@@ -38,8 +51,16 @@ const copy = path.join(work, 'app.asar')
 try {
   fs.copyFileSync(source, copy)
   const initial = inspectAgyCategory(copy)
-  assert.ok(initial.state === 'compatible' || initial.state === 'patched', 'unexpected state: ' + initial.state)
-  if (initial.state === 'compatible') {
+  assert.ok(initial.state === 'compatible' || initial.state === 'patched' || initial.state === 'legacy', 'unexpected state: ' + initial.state)
+  if (initial.state === 'legacy') {
+    const migrated = applyAgyCategoryInPlace(copy, { stageDir: work })
+    assert.equal(migrated.status, 'applied')
+    assert.equal(migrated.migrated, true)
+    assert.equal(inspectAgyCategory(copy).state, 'patched')
+    const again = applyAgyCategoryInPlace(copy, { stageDir: work })
+    assert.equal(again.status, 'already-patched')
+    console.log('asar copy integration (legacy → generic): ok')
+  } else if (initial.state === 'compatible') {
     const first = applyAgyCategoryInPlace(copy, { stageDir: work })
     assert.equal(first.status, 'applied')
     assert.equal(inspectAgyCategory(copy).state, 'patched')

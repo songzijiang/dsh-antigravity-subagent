@@ -1,15 +1,18 @@
 {
-  "name": "dsh-antigravity-subagent",
-  "version": "0.2.2",
-  "description": "把本机 Antigravity CLI（agy acp）接成 DSH 的 ACP 子代理：对话窗口图标控制开关/权限/模型/调用倾向，支持同会话续接，失败带原因交回主会话",
+  "name": "dsh-multi-subagent",
+  "version": "0.3.0",
+  "description": "把本机 Antigravity / Codex / Claude Code CLI 接成 DSH 的多引擎子代理：图标随引擎切换，输入框面板控制开关、权限、模型与调用倾向，支持同会话续接",
   "keywords": [
     "dsh",
     "deepseek-harness",
     "antigravity",
+    "codex",
+    "claude",
+    "claude-code",
     "acp",
     "subagent"
   ],
-  "author": "dsh-antigravity-subagent contributors",
+  "author": "dsh-multi-subagent contributors",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -21,8 +24,8 @@
     "./icon": "./icon.svg"
   },
   "meta": {
-    "title": "Antigravity 子代理",
-    "description": "把 Antigravity CLI 作为 ACP 子代理接入 DSH，输入框图标控制开关、权限、模型与调用倾向（含自定义注入提示词）；支持同会话续接，ACP 不可用或失败时带原因交回主会话接手。"
+    "title": "多引擎子代理",
+    "description": "把本机 Antigravity / Codex / Claude Code CLI 接成 DSH 外部子代理：图标随引擎切换，可设开关、权限、模型与按引擎渲染的调用倾向；支持同会话续接，失败带原因交回主会话。"
   },
   "dsh": {
     "bundle": {
@@ -43,6 +46,7 @@
     "lib/shim.mjs",
     "lib/shim-cli.mjs",
     "lib/engines.mjs",
+    "lib/identity.mjs",
     "lib/live-log.mjs",
     "lib/prompts.mjs",
     "lib/delegate.mjs",
@@ -66,6 +70,6 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/songzijiang/dsh-antigravity-subagent.git"
+    "url": "git+https://github.com/songzijiang/dsh-multi-subagent.git"
   }
 }

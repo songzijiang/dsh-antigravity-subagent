@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Antigravity 子代理",
-    "description": "把本机 Antigravity CLI 接成 ACP 子代理。输入框图标控制开关、工具权限、模型与调用倾向；支持同会话续接，ACP 不可用或失败时会带上原因交回主会话接手。"
+    "title": "多引擎子代理",
+    "description": "把本机 Antigravity / Codex / Claude Code CLI 接成 DSH 外部子代理。图标随引擎切换，输入框面板控制开关、工具权限、模型与调用倾向；支持同会话续接，失败时会带上原因交回主会话接手。"
   }
 }

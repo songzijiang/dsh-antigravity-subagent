@@ -1,9 +1,9 @@
 /**
- * dsh-antigravity-subagent — 宿主半边入口。
+ * dsh-multi-subagent — 宿主半边入口。
  *
  * 三件事：
  *   1. 设置存储：全局一份 + 每会话副本（会话首次读状态时从全局取快照）
- *   2. 注册 antigravity 工具（惰性取 ctx.subagents；默认等结果，失败带原因交回主会话，不自动回退本地子代理）
+ *   2. 注册外部子代理工具（惰性取 ctx.subagents；默认等结果，失败带原因交回主会话，不自动回退本地子代理）
  *   3. 挂输入框图标用的本地 HTTP 数据面
  *
  * 刻意不 import 任何 @deepseek-ai/* 包：link 安装的插件目录没有 node_modules。
@@ -19,9 +19,10 @@ import { fileURLToPath } from 'node:url'
 
 import { createAntigravityTool } from './lib/delegate.mjs'
 import { createDisclosure } from './lib/gate.mjs'
+import { TOOL_NAME, STATUS_TOOL_NAME } from './lib/identity.mjs'
 import { setQuotaLogger } from './lib/quota.mjs'
 import { mountStateRoutes } from './lib/routes.mjs'
-import { createStatusTool, STATUS_TOOL_NAME } from './lib/status.mjs'
+import { createStatusTool } from './lib/status.mjs'
 import {
   DEFAULT_PROMPT_PRESET,
   emptyUsage,
@@ -37,7 +38,7 @@ import {
 } from './lib/settings.mjs'
 import { ensureAgyCategory } from './lib/agy-category.mjs'
 
-export const name = 'antigravity-subagent'
+export const name = 'multi-subagent'
 export const inject = ['tools']
 
 function pick(patch) {
@@ -221,7 +222,7 @@ function createRuns(log) {
     /**
      * 登记一次运行。
      *
-     * meta 是「进度快照」需要的定位信息（标题、模式、日志起始偏移）：antigravity_status
+      * meta 是「进度快照」需要的定位信息（标题、模式、日志起始偏移）：ext_subagent_status
      * 靠 liveOffset 从共用日志里切出本次运行那一段，靠 title 让模型认得出是哪个任务。
      * 全部可选，缺了就是降级（状态工具仍能按时间与日志尾部给个大概）。
      */
@@ -369,11 +370,11 @@ export function apply(ctx, config = {}) {
   const fileLog = createFileLog()
   const log = {
     info: (message) => {
-      ctx.logger?.info?.(`[antigravity-subagent] ${message}`)
+      ctx.logger?.info?.(`[multi-subagent] ${message}`)
       fileLog(`INFO ${message}`)
     },
     warn: (message) => {
-      ctx.logger?.warn?.(`[antigravity-subagent] ${message}`)
+      ctx.logger?.warn?.(`[multi-subagent] ${message}`)
       fileLog(`WARN ${message}`)
     },
   }
@@ -388,7 +389,7 @@ export function apply(ctx, config = {}) {
     uiPatchState = ensureAgyCategory({ log }).status
   } catch (error) {
     uiPatchState = `failed: ${messageOf(error)}`
-    log.warn(`agy 分组补丁自动检测异常（已跳过）：${messageOf(error)}`)
+    log.warn(`子代理步骤分类补丁自动检测异常（已跳过）：${messageOf(error)}`)
   }
 
   prepareRuntime(log)
@@ -416,10 +417,10 @@ export function apply(ctx, config = {}) {
     const disposeTool = ctx.tools.register(tool)
     if (typeof disposeTool === 'function') disposers.push(disposeTool)
     toolState = 'ok'
-    log.info('已注册 antigravity 工具')
+    log.info(`已注册 ${TOOL_NAME} 工具`)
   } catch (error) {
     toolState = `failed: ${messageOf(error)}`
-    log.warn(`注册 antigravity 工具失败：${messageOf(error)}`)
+    log.warn(`注册 ${TOOL_NAME} 工具失败：${messageOf(error)}`)
   }
 
   // 进度快照工具：只读运行表 + 实时日志，给主会话一个「后台任务跑到哪了」的入口。
@@ -438,10 +439,10 @@ export function apply(ctx, config = {}) {
 
   let disclosureState = 'unknown'
   try {
-    const disclosure = createDisclosure(ctx, { store, log, toolNames: ['antigravity', STATUS_TOOL_NAME] })
+    const disclosure = createDisclosure(ctx, { store, log, toolNames: [TOOL_NAME, STATUS_TOOL_NAME] })
     notifyState = (sid) => disclosure.resync(sid)
     disclosureState = 'ok'
-    log.info('披露层已就绪：antigravity / antigravity_status 按会话开关决定是否进模型上下文')
+    log.info(`披露层已就绪：${TOOL_NAME} / ${STATUS_TOOL_NAME} 按会话开关决定是否进模型上下文`)
   } catch (error) {
     disclosureState = `failed: ${messageOf(error)}`
     log.warn(`披露层挂载失败（工具将始终可见）：${messageOf(error)}`)
