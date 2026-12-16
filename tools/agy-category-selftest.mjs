@@ -8,8 +8,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
-  RULES, LEGACY_RULES, MARKER, LEGACY_MARKER, patchedText, restoreLegacyText,
-  inspectAgyCategory, applyAgyCategoryInPlace, revertAgyCategoryInPlace, ensureAgyCategory,
+  RULES, V1_RULES, LEGACY_RULES, MARKER, ENGINE_MARKER, LEGACY_MARKER, patchedText, restoreLegacyText,
+  restoreGenericText, inspectAgyCategory, applyAgyCategoryInPlace, revertAgyCategoryInPlace, ensureAgyCategory,
 } from '../lib/agy-category.mjs'
 
 // Electron-as-Node 会把 .asar 路径当虚拟目录；测试自己复制/清理副本时直接按真实文件走。
@@ -23,6 +23,24 @@ assert.ok(!patched.includes(LEGACY_MARKER))
 for (const rule of RULES) assert.ok(patched.includes(rule.to), 'missing ' + rule.name)
 assert.ok(!patched.includes('agy子代理'), '旧文案不应出现在新补丁中')
 assert.ok(!patched.includes('agySubagent'), '旧分类键不应出现在新补丁中')
+assert.ok(patched.includes(ENGINE_MARKER), '新补丁应带按引擎细分的标记')
+assert.ok(patched.includes('extSubagentEngineKind(activity(call.name),tool,isRunningTool(tool));'))
+assert.ok(patched.includes('window.__dshMultiSubagentStepEngine'))
+for (const needle of [
+  '正在调用 Antigravity 子代理', '正在调用 Codex 子代理', '正在调用 Claude Code 子代理',
+  '准备调用 Codex 子代理', '已调用 Claude Code 子代理',
+  'Calling Codex subagent', 'Preparing to call Antigravity subagent', 'Called Codex subagent',
+]) assert.ok(patched.includes(needle), '缺少引擎专属文案: ' + needle)
+for (const kind of ['extSubagentAntigravity', 'extSubagentCodex', 'extSubagentClaude']) {
+  assert.ok(patched.includes(`${kind}:(0,react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives_client.IconAgentsOutlineRegular,{size:14}),`), '缺少图标别名 ' + kind)
+}
+
+// 1a) 旧版通用 extSubagent 补丁 → 还原原始文本 → 一次性重打成新版（不叠规则）
+const genericPatched = V1_RULES.reduce((text, rule) => text.replace(rule.from, rule.to), unpatched)
+assert.ok(genericPatched.includes(MARKER) && !genericPatched.includes(ENGINE_MARKER))
+assert.equal(restoreGenericText(genericPatched), unpatched)
+assert.equal(patchedText(genericPatched), patched)
+assert.throws(() => patchedText(patched), /已经是按引擎细分/)
 
 // 1b) 旧版补丁 → 还原原始 bundle → 重新打新补丁
 const legacyPatched = LEGACY_RULES.reduce((text, rule) => text.replace(rule.from, rule.to), unpatched)
@@ -32,6 +50,7 @@ assert.equal(restored, unpatched)
 const migrated = patchedText(restored)
 assert.ok(migrated.includes(MARKER) && !migrated.includes(LEGACY_MARKER))
 assert.ok(migrated.includes('正在调用外部子代理') && migrated.includes('ext_subagent'))
+assert.ok(migrated.includes(ENGINE_MARKER) && migrated.includes('正在调用 Codex 子代理'))
 
 // 2) 缺一条锚点 → 抛错（不匹配的旧 DSH 不会被半写）
 const broken = RULES.slice(0, -1).map(r => r.from).join('\n')
@@ -51,8 +70,16 @@ const copy = path.join(work, 'app.asar')
 try {
   fs.copyFileSync(source, copy)
   const initial = inspectAgyCategory(copy)
-  assert.ok(initial.state === 'compatible' || initial.state === 'patched' || initial.state === 'legacy', 'unexpected state: ' + initial.state)
-  if (initial.state === 'legacy') {
+  assert.ok(['compatible', 'patched', 'outdated', 'legacy'].includes(initial.state), 'unexpected state: ' + initial.state)
+  if (initial.state === 'outdated') {
+    const upgraded = applyAgyCategoryInPlace(copy, { stageDir: work })
+    assert.equal(upgraded.status, 'applied')
+    assert.equal(upgraded.upgraded, true)
+    assert.equal(inspectAgyCategory(copy).state, 'patched')
+    const again = applyAgyCategoryInPlace(copy, { stageDir: work })
+    assert.equal(again.status, 'already-patched')
+    console.log('asar copy integration (outdated generic → engine-aware): ok')
+  } else if (initial.state === 'legacy') {
     const migrated = applyAgyCategoryInPlace(copy, { stageDir: work })
     assert.equal(migrated.status, 'applied')
     assert.equal(migrated.migrated, true)

@@ -66,7 +66,9 @@ console.log('dsh-multi-subagent 自测')
 
 check('包名/版本/元数据与发布文件清单', () => {
   assert.equal(pkg.name, 'dsh-multi-subagent')
-  assert.equal(pkg.version, '0.4.2')
+  assert.equal(pkg.version, '0.4.3')
+  const cliQuotaSource = readFileSync(join(root, 'lib', 'cli-quota.mjs'), 'utf8')
+  assert.ok(cliQuotaSource.includes(`clientInfo: { name: 'dsh-multi-subagent', title: 'DSH multi-subagent', version: '${pkg.version}' }`))
   assert.equal(pkg.meta.title, '多引擎子代理')
   assert.equal(pkg.repository.url, 'git+https://github.com/songzijiang/dsh-multi-subagent.git')
   assert.ok(pkg.files.includes('lib/identity.mjs'))
@@ -119,12 +121,28 @@ check('前端按引擎切换图标并使用新 API/模块 ID', () => {
   assert.ok(client.includes("id: 'dsh-multi-subagent'"))
   assert.ok(client.includes("const STATE_URL = '/api/dsh-multi-subagent/state'"))
   assert.ok(client.includes('iconSrcForEngine(engine)'))
+  assert.ok(client.includes('const CLAUDE_ICON_SRC = svgDataUrl('), 'Claude 图标常量不能少')
+  assert.ok(client.includes('fill="#d97757"'), 'Claude 图标应为暖橙星芒')
   assert.ok(client.includes("key: 'ext_subagent'"))
   assert.ok(client.includes("key: 'antigravity'"))
   assert.ok(client.includes("setLiveEngine(hit.engine)"))
   assert.ok(client.includes('__ModuleLoader__'))
+  assert.ok(client.includes('function publishStepEngine(engine)'))
+  assert.ok(client.includes('window.__dshMultiSubagentStepEngine ='))
+  assert.ok(client.includes('publishStepEngine(engine)'))
   assert.ok(client.includes('const measureAnchor = React.useCallback('))
   assert.ok(client.includes('maxHeight: anchor.maxHeight'))
+})
+
+check('权限用仅审阅/文件操作表述，提示词折叠只留三角箭头', () => {
+  assert.ok(client.includes("label: '仅审阅'"))
+  assert.ok(client.includes("label: '文件操作'"))
+  assert.ok(!client.includes("label: '拒绝'") && !client.includes("label: '允许'"))
+  assert.ok(!client.includes('放行后子代理可以在无确认的情况下执行命令与写文件'))
+  assert.ok(!client.includes('sliderDescription'))
+  assert.ok(!client.includes("h('span', null, '注入的提示词')"))
+  assert.ok(client.includes("'aria-controls': 'agy-prompt-collapsible'"))
+  assert.ok(client.includes("'aria-expanded': promptExpanded"))
 })
 
 check('面板锚点始终留在视口内', () => {
@@ -359,11 +377,19 @@ check('三个 ACP 条目用独立子路径与本地化名称', () => {
   }
   assert.ok(!/\bexport\s+default\b/.test(wrapper))
   const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
-  for (const engine of ['antigravity', 'codex', 'claude']) {
-    assert.ok(patch.includes(`id: subagent-acp-${engine === 'antigravity' ? 'antigravity' : `antigravity-${engine}`}`))
-    assert.ok(patch.includes(`name: dsh-multi-subagent/acp-${engine}`))
+  const entries = {
+    antigravity: { id: 'subagent-acp-antigravity', provider: 'antigravity' },
+    codex: { id: 'subagent-acp-codex', provider: 'antigravity-codex' },
+    claude: { id: 'subagent-acp-claude', provider: 'antigravity-claude' },
   }
-  assert.ok(patch.includes('providerName: antigravity-codex') && patch.includes('providerName: antigravity-claude'))
+  for (const engine of ['antigravity', 'codex', 'claude']) {
+    const row = new RegExp(
+      `- id: ${entries[engine].id}\\r?\\n\\s+name: dsh-multi-subagent/acp-${engine}\\r?\\n\\s+config:\\r?\\n\\s+providerName: ${entries[engine].provider}\\b`,
+    )
+    assert.match(patch, row)
+  }
+  assert.ok(!patch.includes('id: subagent-acp-antigravity-codex'))
+  assert.ok(!patch.includes('id: subagent-acp-antigravity-claude'))
 })
 
 await checkAsync('link 安装回退：bare import 失败时从 DSH profile 解析官方 ACP', async () => {
@@ -427,16 +453,16 @@ await checkAsync('link 安装回退：bare import 失败时从 DSH profile 解�
   }
 })
 
-check('Codex 图标为内嵌的官方 PNG（48×48）', () => {
-  const iconMatch = client.match(/const CODEX_ICON_SRC = 'data:image\/png;base64,([A-Za-z0-9+/=]+)'/)
-  assert.ok(iconMatch, 'CODEX_ICON_SRC 应为 PNG data URL')
-  const bytes = Buffer.from(iconMatch[1], 'base64')
-  assert.deepEqual([...bytes.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-  assert.equal(bytes.readUInt32BE(16), 48)
-  assert.equal(bytes.readUInt32BE(20), 48)
-  assert.ok(bytes.length < 8192)
-  assert.deepEqual(bytes, readFileSync(join(root, 'assets', 'codex-icon.png')))
-  assert.ok(readFileSync(join(root, 'assets', 'SOURCES.md'), 'utf8').includes('icon-codex-dark-color.png'))
+check('Codex 图标为内嵌的 ChatGPT SVG（48×48，白底圆角）', () => {
+  const iconMatch = client.match(/const CODEX_ICON_SRC = svgDataUrl\(\s*'([^']+)',?\s*\)/)
+  assert.ok(iconMatch, 'CODEX_ICON_SRC 应通过 svgDataUrl 内嵌 SVG')
+  const svg = iconMatch[1]
+  assert.ok(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">'))
+  assert.ok(svg.includes('rx="11"') && svg.includes('fill="#ffffff"'), '应有白色圆角底，深色主题下可见')
+  assert.ok(svg.includes('m297.06 130.97'), '应内嵌 ChatGPT 六瓣结的标志 path')
+  assert.equal(svg.trim(), readFileSync(join(root, 'assets', 'chatgpt-icon.svg'), 'utf8').trim())
+  assert.ok(readFileSync(join(root, 'assets', 'SOURCES.md'), 'utf8').includes('ChatGPT-Logo.svg'))
+  assert.ok(!existsSync(join(root, 'assets', 'codex-icon.png')), '旧的 Codex 桌面应用图标应已移除')
   assert.ok(!client.includes('#0f766e'), '不应再保留旧的绿底终端图标')
 })
 
