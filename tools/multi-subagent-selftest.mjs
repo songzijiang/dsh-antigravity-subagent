@@ -31,7 +31,7 @@ console.log('dsh-multi-subagent 自测')
 
 check('包名/版本/元数据与发布文件清单', () => {
   assert.equal(pkg.name, 'dsh-multi-subagent')
-  assert.equal(pkg.version, '0.3.0')
+  assert.equal(pkg.version, '0.3.1')
   assert.equal(pkg.meta.title, '多引擎子代理')
   assert.equal(pkg.repository.url, 'git+https://github.com/songzijiang/dsh-multi-subagent.git')
   assert.ok(pkg.files.includes('lib/identity.mjs'))
@@ -88,6 +88,36 @@ check('前端按引擎切换图标并使用新 API/模块 ID', () => {
   assert.ok(client.includes("key: 'antigravity'"))
   assert.ok(client.includes("setLiveEngine(hit.engine)"))
   assert.ok(client.includes('__ModuleLoader__'))
+  assert.ok(client.includes('const measureAnchor = React.useCallback('))
+  assert.ok(client.includes('maxHeight: anchor.maxHeight'))
+})
+
+check('面板锚点始终留在视口内', () => {
+  const start = client.indexOf('      const measureAnchor = React.useCallback(')
+  const endMark = '}, [])'
+  const end = client.indexOf(endMark, start)
+  assert.ok(start >= 0 && end > start, '未找到 measureAnchor')
+  const source = `${client.slice(start, end + endMark.length)}; return measureAnchor`
+  const react = { useCallback: (fn) => fn }
+  for (let vh = 300; vh <= 1100; vh += 50) {
+    for (let top = 20; top <= vh - 34; top += 15) {
+      const rect = { top, bottom: top + 34, left: 30 }
+      const triggerRef = { current: { getBoundingClientRect: () => rect } }
+      const fakeWindow = { innerWidth: 800, innerHeight: vh, visualViewport: null }
+      const measureAnchor = new Function('React', 'window', 'document', 'triggerRef', source)(
+        react,
+        fakeWindow,
+        { documentElement: { clientWidth: 800, clientHeight: vh } },
+        triggerRef,
+      )
+      const anchor = measureAnchor()
+      const panelTop = typeof anchor.top === 'number' ? anchor.top : vh - anchor.bottom - anchor.maxHeight
+      const panelBottom = panelTop + anchor.maxHeight
+      assert.ok(panelTop >= 8 - 0.01, `top=${panelTop} vh=${vh} triggerTop=${top}`)
+      assert.ok(panelBottom <= vh - 8 + 0.01, `bottom=${panelBottom} vh=${vh} triggerTop=${top}`)
+      assert.ok(anchor.left >= 8 && anchor.left + anchor.width <= 792, '横向越界')
+    }
+  }
 })
 
 if (failures > 0) {
