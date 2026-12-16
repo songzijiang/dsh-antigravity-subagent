@@ -15,7 +15,8 @@
 - **分帧转码**：官方 provider 用 NDJSON 分帧，agy 只对 `Content-Length` 分帧有响应，shim 两侧各用各的格式逐条转发。
 - **运行时配置**：`--model` 由 shim 按设置注入（仅允许 `[A-Za-z0-9._-]`）；`session/request_permission` 由 shim 按设置应答（`reject` 回 `cancelled`，`allow` 选第一个 `allow_once`/`allow_always`）。
 - **会话粘滞与 `fresh`**：同一 DSH 会话里多次调用 `antigravity` 时，shim 会拦截 `session/new` 并优先用 `session/load` 续接该会话上一次的 agy 对话（`antigravity-sessions.json` 按 `sid` 记录，原子写），同时过滤 load 重放的历史 `session/update` 避免输出重复；做无关新任务时传 `fresh=true` 可跳过续接、开全新 agy 会话。
-- **调用标题**：工具参数 `title` 必填，用几个字概括任务（如「核对页码映射」），不带 `agy调用中：` 前缀、引号，也不照抄 prompt。DSH 的 `liveToolDetail` 会优先取 `title`，会话里那行状态显示为「正在调用agy子代理 · 核对页码映射」；`title` 缺失时才回退到 `prompt`。
+- **调用标题**：工具参数 `title` 必填，首选 ≤20 字任务短名（如「核对页码映射」），不带 `agy调用中：` 前缀、引号，也不照抄 prompt。DSH 的 `liveToolDetail` 会优先取 `title`，会话里那行状态显示为「正在调用agy子代理 · 核对页码映射」；`title` 缺失时才回退到 `prompt`。若模型仍沿用旧式带引号摘要，说明要求总长 ≤24 字、省略处写 `…` 并在末尾补后引号 `”`（如 `agy调用中：“核对报价…”`），避免被状态行 CSS 截掉结尾。
+- **旧式标题展示兜底**：客户端只对 `data-process-activity="agySubagent"` 状态行文本做展示规整——旧式未闭合/超长的 `agy调用中：“…` 会收成首段 + `…”`（总长 ≤24 字）；新式短标题不含该前缀不受影响，也不改工具参数与会话记录。React 重渲染时由 MutationObserver 重新规整。
 - **调用倾向**：设置面板的「调用倾向」是四档滑条（仅点名、保守、均衡默认、积极），右上角另有「自定义」胶囊。开关打开时注入给主模型的调用规则提示词按档位切换；`custom` 档用面板里手改的自定义提示词替代预设文案。已对话过的会话改档位或改自定义文案后，下一轮会带「【规则更新】…立即取代此前注入的同类规则」重新注入一条；改模型、权限、刷新模型列表不会重注。
 - **实时进度日志**：agy 的 `agent_thought_chunk` / `tool_call` / 状态 / 用量 / 权限应答写成人类可读的 `$DSH_HOME/antigravity-live.log`（写盘前自动脱敏）。双向原始 ACP 报文日志 `antigravity-acp.log` 默认关闭，仅在排障开启 `acpLog` 或 `ANTIGRAVITY_ACP_LOG=1` 时经同样脱敏规则落盘。
 - **后台进度查询**：`antigravity_status` 工具让主会话在后台运行期间查看进度——运行表提供标题与时长，实时日志按各运行启动时的偏移切段，列出工具次数、用量与最近若干行事件。只读，不打断运行（见下方「查看后台任务进度」）。
