@@ -49,6 +49,7 @@
     "lib/quota.mjs",
     "lib/http-utils.mjs",
     "lib/auto-update.mjs",
+    "lib/agy-category.mjs",
     "lib/client.js",
     "cordis.patch.yml",
     "locale/*.json",

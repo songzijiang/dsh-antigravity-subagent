@@ -30,6 +30,16 @@
 - 不改 `agy` 二进制、不用它的内部接口（如 `language_server.exe`）、不做模型中转；额度只通过公开的 `agy -p "/quota"` 读取，不直接调 Google 内部接口、不读写 token。
 - 不改 `~/.gemini` 下任何文件。
 
+## 聊天界面的「agy 分类」自动补丁
+
+DSH 的进程组标题按工具名分类，`antigravity` 默认落到通用「已调用工具」。插件每次加载时自动检查当前 DSH 的 `app.asar`：
+
+- 已包含 `agySubagent` 分类 → 跳过；
+- 未打补丁且锚点全部匹配 → 按版本备份原包后原地写入（DSH 运行中即可完成，无需重启），补上「正在调用agy子代理 / 准备调用agy子代理 / 已调用agy子代理」与对应英文文案、子代理图标；
+- DSH 升级导致锚点不匹配 → 只记日志跳过，不改安装包，等插件新版本适配。
+
+备份名 `app.asar.bak-before-agy-<DSH 版本>`，日志看 `$DSH_HOME/antigravity-subagent.log` 里的 `agy 分组补丁` 行。手动命令：`node tools/patch-agy-category.mjs --status`、`--apply`、`--revert`；`tools/apply-agy-category.cmd` 是关闭 DSH 再应用并重启的旧式入口。修改 `lib/agy-category.mjs` 后重跑 `node tools/agy-category-selftest.mjs`（可传入 `app.asar` 或在 `app.asar.bak-before-agy-*` 备份上做副本集成测试）。
+
 ## 运行控制
 
 - 输入框面板打开时每 2 秒拉取 `GET /api/dsh-antigravity-subagent/runs?sid=<会话 id>`，列出当前会话运行中的子代理（每条包含 `id` / `name` / `startedAt` / `sid` / `callId`）；面板点「终止」按 `id` 终止，工具卡片点「终止」按本次工具调用的 `callId` 精准终止，避免多会话并发误杀。被终止的运行不会触发交回重做。

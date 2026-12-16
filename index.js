@@ -24,6 +24,7 @@ import { mountStateRoutes } from './lib/routes.mjs'
 import { createStatusTool, STATUS_TOOL_NAME } from './lib/status.mjs'
 import { emptyUsage, loadSettings, messageOf, saveSettings, settingsPath } from './lib/settings.mjs'
 import { createAutoUpdater } from './lib/auto-update.mjs'
+import { ensureAgyCategory } from './lib/agy-category.mjs'
 
 export const name = 'antigravity-subagent'
 export const inject = ['tools']
@@ -338,6 +339,18 @@ export function apply(ctx, config = {}) {
   }
 
   fileLog('BOOT apply() entered')
+
+  // DSH 官方聊天前端把 antigravity 当普通工具，过程组头显示「已调用工具」。
+  // 每次加载插件时检测一次：已是修改版直接跳过；原版且锚点匹配就原地补上 agy 分组；
+  // DSH 结构变了（锚点对不上）则只记日志跳过，等插件更新适配。任何失败都不影响插件本体。
+  let uiPatchState = 'unknown'
+  try {
+    uiPatchState = ensureAgyCategory({ log }).status
+  } catch (error) {
+    uiPatchState = `failed: ${messageOf(error)}`
+    log.warn(`agy 分组补丁自动检测异常（已跳过）：${messageOf(error)}`)
+  }
+
   prepareRuntime(log)
   // 额度查询失败时把原因写进 antigravity-subagent.log，便于排查宿主环境里 spawn agy 的问题。
   setQuotaLogger((message) => log.warn(message))
@@ -405,7 +418,7 @@ export function apply(ctx, config = {}) {
     log.warn(`挂载状态接口失败：${messageOf(error)}`)
   }
 
-  fileLog(`BOOT tool=${toolState} status=${statusState} disclosure=${disclosureState} routes=${routeState} subagents=${typeof getSubagents()?.startActivation === 'function'}`)
+  fileLog(`BOOT tool=${toolState} status=${statusState} disclosure=${disclosureState} routes=${routeState} uiPatch=${uiPatchState} subagents=${typeof getSubagents()?.startActivation === 'function'}`)
 
   ctx.effect(() => () => {
     fileLog('SHUTDOWN disposing')
