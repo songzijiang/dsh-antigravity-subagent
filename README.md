@@ -16,6 +16,7 @@
 - **运行时配置**：`--model` 由 shim 按设置注入（仅允许 `[A-Za-z0-9._-]`）；`session/request_permission` 由 shim 按设置应答（`reject` 回 `cancelled`，`allow` 选第一个 `allow_once`/`allow_always`）。
 - **会话粘滞与 `fresh`**：同一 DSH 会话里多次调用 `antigravity` 时，shim 会拦截 `session/new` 并优先用 `session/load` 续接该会话上一次的 agy 对话（`antigravity-sessions.json` 按 `sid` 记录，原子写），同时过滤 load 重放的历史 `session/update` 避免输出重复；做无关新任务时传 `fresh=true` 可跳过续接、开全新 agy 会话。
 - **调用标题**：工具参数 `title` 必填，用几个字概括任务（如「核对页码映射」），不带 `agy调用中：` 前缀、引号，也不照抄 prompt。DSH 的 `liveToolDetail` 会优先取 `title`，会话里那行状态显示为「正在调用agy子代理 · 核对页码映射」；`title` 缺失时才回退到 `prompt`。
+- **调用倾向**：设置面板的「调用倾向」下拉有五档——仅点名（不主动调用）、保守（关键时按需）、均衡（默认）、积极（优先委派）、自定义。开关打开时注入给主模型的调用规则提示词按档位切换；`custom` 档用面板里手改的自定义提示词替代预设文案。已对话过的会话改档位或改自定义文案后，下一轮会带「【规则更新】…立即取代此前注入的同类规则」重新注入一条；改模型、权限、刷新模型列表不会重注。
 - **实时进度日志**：agy 的 `agent_thought_chunk` / `tool_call` / 状态 / 用量 / 权限应答写成人类可读的 `$DSH_HOME/antigravity-live.log`（写盘前自动脱敏）。双向原始 ACP 报文日志 `antigravity-acp.log` 默认关闭，仅在排障开启 `acpLog` 或 `ANTIGRAVITY_ACP_LOG=1` 时经同样脱敏规则落盘。
 - **后台进度查询**：`antigravity_status` 工具让主会话在后台运行期间查看进度——运行表提供标题与时长，实时日志按各运行启动时的偏移切段，列出工具次数、用量与最近若干行事件。只读，不打断运行（见下方「查看后台任务进度」）。
 - **额度监控**：以本机登录身份跑 `agy -p "/quota" --output-format json` 读官方剩余额度（Gemini / Claude 两组，各含周额度与 5 小时额度）。输入框图标的状态点按当前模型所属组显示绿/黄/红/灰；打开设置、由关调到开、子代理运行前后都会检查。红点时 `antigravity` 工具直接拦下、不启动 agy，并把「额度不足」交回主会话。
@@ -80,6 +81,8 @@ DSH 的进程组标题按工具名分类，`antigravity` 默认落到通用「�
 | `model` | `follow` | 具体 model id（仅允许 `[A-Za-z0-9._-]`），`follow` 表示不传 `--model` |
 | `liveLog` | `true` | 是否写 `antigravity-live.log`（人类可读的实时进度）；`false` 关闭 |
 | `acpLog` | `false` | 是否写脱敏后的 `antigravity-acp.log` 双向诊断报文；也可设 `ANTIGRAVITY_ACP_LOG=1` 临时开启 |
+| `promptPreset` | `balanced` | 「agy 调用倾向」挡位：`passive` / `cautious` / `balanced` / `proactive` / `custom`；缺省或非法值回退 `balanced` |
+| `customPrompt` | `""` | 自定义挡位的手动提示词（≤ 2000 字符，统一换行并 trim）；`promptPreset: "custom"` 且文本为空时回退 `balanced` |
 | `models` | 内置 20 项 | 弹层下拉用，来源 `agy models`（可点"从 agy 刷新"更新） |
 
 等结果还是转后台没有全局开关：默认等结果（PTC 脚本内调用始终等结果）；传 `background=true`、同会话已有任务在跑（锁内占位判定，同轮多调用不会漏判）、或 prompt 开头有明确后台指令句式（如“放到后台跑”“不用等结果”“先跑着”）时才转后台，结果以完成通知送达。正文中普通出现“并行”“异步”“后台管理”等词不会误触发转后台。
@@ -91,6 +94,13 @@ DSH 的进程组标题按工具名分类，`antigravity` 默认落到通用「�
 Orchestrator 这类没有变体的模型强度下拉置灰。
 
 作用域：全局一份 + 每会话副本。会话首次读取状态时固定一份副本，之后别的会话改设置不影响它；新会话取最新的全局值。
+
+### 调用倾向
+
+- 四档预设的完整提示词在 `lib/prompts.mjs`；`balanced` 与旧版写死的 `HINT_TEXT` 逐字一致，默认行为不变。预设文案通过 `GET /state` 的 `promptPresets` 下发给面板，前端不另存一份。
+- 面板选「自定义」时：若已保存过自定义文案，直接回显并切换到 `custom`；首次使用则把当前档位文案预填进编辑框，点「保存」或按 Ctrl/Cmd+Enter 才生效。编辑框有字数计数（上限 2000，超长标红并禁用保存）、「填入默认」填入均衡档文案；关闭面板会丢弃未保存草稿。切去别的档再切回 `custom`，之前保存的自定义文案仍在。
+- 注入对账：`gate.mjs` 记下每个会话上次真正注入的提示词正文 `injectedText`，与当前设置解析出的正文比较；已注入过且正文变了才重注（带「规则更新」头），改了又改回去且还没发消息则不重注。开关关闭、本轮消息为空或已取消时不消费这次待注入标记。
+- 作用域沿用会话副本：带 `sid` 的修改写全局并只更新该会话快照，下一轮只有该会话重注；不带 `sid` 的全局修改会清空会话快照，各在线会话各自对账决定是否重注；新会话继承最新全局值。`settings.mjs` 不 import `prompts.mjs`，避免复制到 `antigravity-runtime` 的 shim 运行时缺模块。
 
 ## 实时进度日志
 

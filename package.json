@@ -1,7 +1,7 @@
 {
   "name": "dsh-antigravity-subagent",
   "version": "0.2.2",
-  "description": "把本机 Antigravity CLI（agy acp）接成 DSH 的 ACP 子代理：对话窗口图标控制开关/权限/模型，支持同会话续接，失败带原因交回主会话",
+  "description": "把本机 Antigravity CLI（agy acp）接成 DSH 的 ACP 子代理：对话窗口图标控制开关/权限/模型/调用倾向，支持同会话续接，失败带原因交回主会话",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -22,7 +22,7 @@
   },
   "meta": {
     "title": "Antigravity 子代理",
-    "description": "把 Antigravity CLI 作为 ACP 子代理接入 DSH，输入框图标控制开关、权限与模型；支持同会话续接，ACP 不可用或失败时带原因交回主会话接手。"
+    "description": "把 Antigravity CLI 作为 ACP 子代理接入 DSH，输入框图标控制开关、权限、模型与调用倾向（含自定义注入提示词）；支持同会话续接，ACP 不可用或失败时带原因交回主会话接手。"
   },
   "dsh": {
     "bundle": {
@@ -42,6 +42,7 @@
     "lib/settings.mjs",
     "lib/shim.mjs",
     "lib/live-log.mjs",
+    "lib/prompts.mjs",
     "lib/delegate.mjs",
     "lib/gate.mjs",
     "lib/status.mjs",

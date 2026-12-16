@@ -22,7 +22,16 @@ import { createDisclosure } from './lib/gate.mjs'
 import { setQuotaLogger } from './lib/quota.mjs'
 import { mountStateRoutes } from './lib/routes.mjs'
 import { createStatusTool, STATUS_TOOL_NAME } from './lib/status.mjs'
-import { emptyUsage, loadSettings, messageOf, saveSettings, settingsPath } from './lib/settings.mjs'
+import {
+  DEFAULT_PROMPT_PRESET,
+  emptyUsage,
+  isValidPromptPreset,
+  loadSettings,
+  messageOf,
+  normalizeCustomPrompt,
+  saveSettings,
+  settingsPath,
+} from './lib/settings.mjs'
 import { ensureAgyCategory } from './lib/agy-category.mjs'
 
 export const name = 'antigravity-subagent'
@@ -35,8 +44,13 @@ function pick(patch) {
   if (typeof patch.model === 'string' && patch.model !== '') out.model = patch.model
   if (typeof patch.acpLog === 'boolean') out.acpLog = patch.acpLog
   if (Array.isArray(patch.models) && patch.models.length > 0) out.models = patch.models
+  if (isValidPromptPreset(patch.promptPreset)) out.promptPreset = patch.promptPreset
+  if (typeof patch.customPrompt === 'string') out.customPrompt = normalizeCustomPrompt(patch.customPrompt)
   return out
 }
+
+/** 会话副本只包含这五项；models / acpLog / liveLog 永远只读全局。 */
+const SESSION_KEYS = new Set(['enabled', 'permission', 'model', 'promptPreset', 'customPrompt'])
 
 function createStore(log, onUpdate) {
   let global = loadSettings()
@@ -46,6 +60,8 @@ function createStore(log, onUpdate) {
     enabled: source.enabled,
     permission: source.permission,
     model: source.model,
+    promptPreset: source.promptPreset,
+    customPrompt: source.customPrompt,
   })
 
   return {
@@ -72,7 +88,20 @@ function createStore(log, onUpdate) {
         throw error
       }
       if (typeof sid === 'string' && sid !== '') {
-        sessions.set(sid, copies(global))
+        // 只把本次真正改动的字段合并进该会话现有快照，避免把别的会话早先改过的
+        // 全局值（如 model）顺带覆盖进这个会话，破坏「会话副本首次固定」的语义。
+        const applied = {}
+        for (const key of SESSION_KEYS) {
+          if (Object.prototype.hasOwnProperty.call(next, key)) applied[key] = global[key]
+        }
+        if (Object.keys(applied).length > 0) {
+          const merged = { ...(sessions.get(sid) ?? copies(global)), ...applied }
+          // 兜底不变式：自定义挡位不能搭配空文本（与 normalizeSettings 回退规则一致）。
+          if (merged.promptPreset === 'custom' && String(merged.customPrompt ?? '').trim() === '') {
+            merged.promptPreset = DEFAULT_PROMPT_PRESET
+          }
+          sessions.set(sid, merged)
+        }
       } else {
         // 全局改动：丢掉所有会话快照，下次读取时按新的全局值重建。
         // 不这么做的话，已 attach 的会话会被 attach 那一刻的旧快照锁死，开关等于没改。
