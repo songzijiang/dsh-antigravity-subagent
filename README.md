@@ -26,7 +26,8 @@
 
 - 三个引擎共用工具、开关、权限设置和实时进度卡片；模型与思考强度按引擎分别记住（`model` 对应 agy，`codexModel`/`codexEffort` 与 `claudeModel`/`claudeEffort` 对应另两个引擎）。
 - 权限：`allow` 映射为 Codex `--dangerously-bypass-approvals-and-sandbox` / Claude `bypassPermissions`（无确认执行，危险）；`reject` 映射为 Codex 只读沙箱 / Claude `dontAsk`。
-- 额度查询、模型清单刷新只适用于 agy；Codex / Claude 不做额度预检，状态点只表示 CLI 是否可用。
+- 模型选择：agy 来自 `agy models`；Codex 来自 `codex debug models`（当前生效的目录，含各模型支持的思考强度）；Claude 合并 `~/.claude/settings.json` 的模型值与 DeepSeek `/models`，没有可用数据时回退到 `sonnet`/`opus`/`haiku`。面板可选「跟随默认」、列表内的模型或手动输入模型 ID（支持 Claude 的 `[1M]` 后缀），思考强度随所选模型的支持范围更新。
+- 额度显示：agy 走原有 `/quota`；Codex 官方账号走 app-server 的 `account/rateLimits/read`；Claude 官方账号读取 Claude Code 写入 `~/.claude.json` 的 `cachedUsageUtilization`。当前 Codex 或 Claude 的 provider 指向 DeepSeek 时，显示该 DeepSeek 账户的共享余额（`/user/balance`）。额度只用于显示，不参与预检拦截；查询结果缓存 10 分钟并可手动刷新（失败保留旧值）。API key 只在后端读取后用于对应官方接口，不写日志、不返回前端。
 - 界面 14×14 图标随引擎即时切换（Antigravity 用原图标，Codex 为终端提示符徽标，Claude Code 为暖橙星芒）；输入框 tooltip、面板标题、运行中/完成卡片标题与统计文字也使用当前引擎名。
 - `dsh-multi-subagent` 需要 Node.js 20+ 与和宿主同版本的 `@deepseek-ai/dsh-subagent-acp`。当前主要支持 Windows。
 

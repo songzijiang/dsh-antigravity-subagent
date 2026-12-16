@@ -20,6 +20,8 @@ import { fileURLToPath } from 'node:url'
 import { createAntigravityTool } from './lib/delegate.mjs'
 import { createDisclosure } from './lib/gate.mjs'
 import { TOOL_NAME, STATUS_TOOL_NAME } from './lib/identity.mjs'
+import { setCliQuotaLogger } from './lib/cli-quota.mjs'
+import { setModelLogger } from './lib/cli-models.mjs'
 import { setQuotaLogger } from './lib/quota.mjs'
 import { mountStateRoutes } from './lib/routes.mjs'
 import { createStatusTool } from './lib/status.mjs'
@@ -395,6 +397,8 @@ export function apply(ctx, config = {}) {
   prepareRuntime(log)
   // 额度查询失败时把原因写进 antigravity-subagent.log，便于排查宿主环境里 spawn agy 的问题。
   setQuotaLogger((message) => log.warn(message))
+  setCliQuotaLogger((message) => log.warn(message))
+  setModelLogger((message) => log.warn(message))
 
   /** 设置变更 → 披露层重算；gate 建好之前是空操作。 */
   let notifyState = () => {}
