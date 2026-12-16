@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP backend",
+    "description": "Runs the Antigravity CLI (agy) through the official ACP subagent backend."
+  }
+}

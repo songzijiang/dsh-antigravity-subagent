@@ -16,6 +16,15 @@
   - ACP provider 名 `antigravity` / `antigravity-codex` / `antigravity-claude`
 - 对 DSH 聊天前端打过的旧版步骤分类补丁（`agySubagent`）会在插件加载时自动迁移为通用的「外部子代理」文案，并把新工具 `ext_subagent` 纳入分类。
 
+## 包含的组件
+
+插件详情页的「包含的组件」列出本包的四条 Cordis 条目：
+
+- **Antigravity ACP 后端 / Codex ACP 后端 / Claude Code ACP 后端**：包内子路径入口 `dsh-multi-subagent/acp-antigravity`、`/acp-codex`、`/acp-claude`，把官方 `@deepseek-ai/dsh-subagent-acp` 的具名导出原样透传，再用各自 locale 的 `meta` 显示独立名称。它们分别启动本包的 shim 驱动对应 CLI。`subagent-acp-antigravity*` 是历史 entry id，provider 名里的 `antigravity` 前缀也只为兼容已有会话而保留。
+- **多引擎子代理**：宿主半边（设置、`ext_subagent` 工具、HTTP 数据面）。
+
+升级到 0.4.1 时，若曾在 profile 的 `cordis.patch.yml` 里对 `subagent-acp-antigravity` 写过 `name: '@deepseek-ai/dsh-subagent-acp'` 的行级覆写，删掉其中 `name:` 一行即可（只按 `id` 匹配，`config` 照旧）；否则该覆写会因 name 不匹配而不再生效。
+
 ## 引擎
 
 | 引擎 id | 面板显示 | 本机入口 | 接入方式 |
@@ -27,8 +36,9 @@
 - 三个引擎共用工具、开关、权限设置和实时进度卡片；模型与思考强度按引擎分别记住（`model` 对应 agy，`codexModel`/`codexEffort` 与 `claudeModel`/`claudeEffort` 对应另两个引擎）。
 - 权限：`allow` 映射为 Codex `--dangerously-bypass-approvals-and-sandbox` / Claude `bypassPermissions`（无确认执行，危险）；`reject` 映射为 Codex 只读沙箱 / Claude `dontAsk`。
 - 模型选择：agy 来自 `agy models`；Codex 来自 `codex debug models`（当前生效的目录，含各模型支持的思考强度）；Claude 合并 `~/.claude/settings.json` 的模型值与 DeepSeek `/models`，没有可用数据时回退到 `sonnet`/`opus`/`haiku`。面板可选「跟随默认」、列表内的模型或手动输入模型 ID（支持 Claude 的 `[1M]` 后缀），思考强度随所选模型的支持范围更新。
-- 额度显示：agy 走原有 `/quota`；Codex 官方账号走 app-server 的 `account/rateLimits/read`；Claude 官方账号读取 Claude Code 写入 `~/.claude.json` 的 `cachedUsageUtilization`。当前 Codex 或 Claude 的 provider 指向 DeepSeek 时，显示该 DeepSeek 账户的共享余额（`/user/balance`）。额度只用于显示，不参与预检拦截；查询结果缓存 10 分钟并可手动刷新（失败保留旧值）。API key 只在后端读取后用于对应官方接口，不写日志、不返回前端。
-- 界面 14×14 图标随引擎即时切换（Antigravity 用原图标，Codex 为终端提示符徽标，Claude Code 为暖橙星芒）；输入框 tooltip、面板标题、运行中/完成卡片标题与统计文字也使用当前引擎名。
+- 启动方式：Codex 优先直接解析 `@openai/codex` 自带的原生可执行文件（不再经 `codex.js` 二次 spawn），Windows 上查模型、查额度和运行都不会弹控制台窗；找不到原生平台包时回退到 `codex.js`。
+- 额度显示：按当前引擎实际接入的服务商显示——agy 走原有 `/quota`；Codex 官方账号走 app-server 的 `account/rateLimits/read`；Claude 官方账号读取 Claude Code 写入 `~/.claude.json` 的 `cachedUsageUtilization`（超过 24 小时、账号不匹配或所有窗口都已重置时不展示旧数据，并提示去 Claude Code 里执行 `/usage` 刷新）；Codex 或 Claude 的 provider 指向 DeepSeek API 时，显示该 DeepSeek 账户的余额（`/user/balance`），卡片注明当前引擎经 DeepSeek API 接入。API Key 按量计费不显示订阅窗口，第三方网关没有额度接口时显示中性提示。额度只用于显示，不参与预检拦截；查询结果缓存 10 分钟并可手动刷新（失败保留旧值）。API key 只在后端读取后用于对应接口，不写日志、不返回前端。
+- 界面 14×14 图标随引擎即时切换（Antigravity 用原图标，Codex 用官方桌面应用的蓝紫花结图标，Claude Code 为暖橙星芒）；输入框 tooltip、面板标题、运行中/完成卡片标题与统计文字也使用当前引擎名。Codex 图标来源与商标声明见 `assets/SOURCES.md`。
 - `dsh-multi-subagent` 需要 Node.js 20+ 与和宿主同版本的 `@deepseek-ai/dsh-subagent-acp`。当前主要支持 Windows。
 
 ## 工具
@@ -55,9 +65,9 @@
 plugin_manager(action="install_bundle", target="dsh-multi-subagent")
 ```
 
-或在 DSH 插件页安装 `dsh-multi-subagent`（锁定版本可写 `dsh-multi-subagent@0.3.0`）。非桌面 profile 可用 `dsh plugin --profile <name> add dsh-multi-subagent`。从旧包升级时先卸载 `dsh-antigravity-subagent`（或离线一次性替换 profile 依赖与 bundles），再安装 `dsh-multi-subagent`，只保留一个，然后完全重启 DSH。
+或在 DSH 插件页安装 `dsh-multi-subagent`（锁定版本可写 `dsh-multi-subagent@0.4.1`）。非桌面 profile 可用 `dsh plugin --profile <name> add dsh-multi-subagent`。从旧包升级时先卸载 `dsh-antigravity-subagent`（或离线一次性替换 profile 依赖与 bundles），再安装 `dsh-multi-subagent`，只保留一个，然后完全重启 DSH。
 
-开发调试可用 `link:<仓库绝对路径>` 安装本仓库；仓库地址为 <https://github.com/songzijiang/dsh-multi-subagent>。
+开发调试可用 `link:<仓库绝对路径>` 安装本仓库；仓库没有本地 `node_modules` 时，三个 ACP 子路径会自动从当前 DSH profile 解析已安装的 `@deepseek-ai/dsh-subagent-acp`，不必在仓库里另装一份。仓库地址为 <https://github.com/songzijiang/dsh-multi-subagent>。
 
 ## 运行时与数据
 

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Claude Code ACP backend",
+    "description": "Runs the Claude Code CLI through the official ACP subagent backend."
+  }
+}

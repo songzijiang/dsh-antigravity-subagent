@@ -3,7 +3,8 @@
  * 跑法：node tools/multi-subagent-selftest.mjs
  */
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -11,7 +12,17 @@ import { createAntigravityTool } from '../lib/delegate.mjs'
 import { TOOL_NAME, STATUS_TOOL_NAME } from '../lib/identity.mjs'
 import { parseCodexProviderConfig } from '../lib/cli-config.mjs'
 import { mergeClaudeModels, normalizeCodexDebugModels } from '../lib/cli-models.mjs'
-import { normalizeClaudeCachedUsage, normalizeCodexRateLimits, normalizeDeepSeekBalance } from '../lib/cli-quota.mjs'
+import {
+  claudeUsageCacheProblem,
+  codexQuotaSource,
+  isOfficialOpenAiBase,
+  normalizeClaudeCachedUsage,
+  normalizeCodexRateLimits,
+  normalizeDeepSeekBalance,
+  handleCodexQuotaRpcMessage,
+} from '../lib/cli-quota.mjs'
+import { CODEX_PLATFORM_TARGETS, buildChildEnv, resolveCodexCommand } from '../lib/engines.mjs'
+import { loadOfficialAcp } from '../lib/acp-loader.mjs'
 import { hintTextFor, promptPresetInfo, PROMPT_PRESETS } from '../lib/prompts.mjs'
 import { ENGINE_EFFORT_OPTIONS, isValidEngineEffort, isValidModelId } from '../lib/settings.mjs'
 import { createStatusTool } from '../lib/status.mjs'
@@ -31,11 +42,21 @@ function check(name, body) {
   }
 }
 
+async function checkAsync(name, body) {
+  try {
+    await body()
+    console.log(`  ok   ${name}`)
+  } catch (error) {
+    failures += 1
+    console.log(`  FAIL ${name}\n       ${error?.message ?? error}`)
+  }
+}
+
 console.log('dsh-multi-subagent 自测')
 
 check('包名/版本/元数据与发布文件清单', () => {
   assert.equal(pkg.name, 'dsh-multi-subagent')
-  assert.equal(pkg.version, '0.4.0')
+  assert.equal(pkg.version, '0.4.1')
   assert.equal(pkg.meta.title, '多引擎子代理')
   assert.equal(pkg.repository.url, 'git+https://github.com/songzijiang/dsh-multi-subagent.git')
   assert.ok(pkg.files.includes('lib/identity.mjs'))
@@ -190,7 +211,8 @@ check('DeepSeek 余额归一与等级', () => {
   assert.equal(balance.provider, 'DeepSeek')
   assert.equal(balance.total, 4100.77)
   assert.equal(balance.level, 'green')
-  assert.equal(balance.shared, true)
+  assert.equal(balance.shared, undefined)
+  assert.equal(balance.note, '当前引擎经 DeepSeek API 接入')
   const low = normalizeDeepSeekBalance({
     is_available: true,
     balance_infos: [{ currency: 'CNY', total_balance: '5.00', granted_balance: '0', topped_up_balance: '5.00' }],
@@ -301,6 +323,242 @@ check('修复审阅问题：follow 不按列表首项裁剪 effort；RPC 临时�
   const quotaSource = readFileSync(join(root, 'lib', 'cli-quota.mjs'), 'utf8')
   assert.ok(quotaSource.includes("return { ok: false, error: reason || 'Codex 官方额度查询失败' }"))
   assert.ok(!quotaSource.includes('Codex 官方额度暂不可用'))
+})
+
+check('三个 ACP 条目用独立子路径与本地化名称', () => {
+  for (const [engine, title] of [
+    ['antigravity', 'Antigravity ACP 后端'],
+    ['codex', 'Codex ACP 后端'],
+    ['claude', 'Claude Code ACP 后端'],
+  ]) {
+    assert.equal(pkg.exports[`./acp-${engine}`], './lib/acp-engine.mjs')
+    assert.equal(pkg.exports[`./acp-${engine}/locale/*.json`], `./locale/acp-${engine}/*.json`)
+    const zh = JSON.parse(readFileSync(join(root, 'locale', `acp-${engine}`, 'zh.json'), 'utf8'))
+    const en = JSON.parse(readFileSync(join(root, 'locale', `acp-${engine}`, 'en.json'), 'utf8'))
+    assert.equal(zh.meta.title, title)
+    assert.ok(zh.meta.description.length > 0 && en.meta.title.length > 0 && en.meta.description.length > 0)
+  }
+  assert.ok(pkg.files.includes('lib/acp-engine.mjs'))
+  assert.ok(pkg.files.includes('lib/acp-loader.mjs'))
+  assert.ok(pkg.files.includes('locale/acp-*/*.json'))
+  const wrapper = readFileSync(join(root, 'lib', 'acp-engine.mjs'), 'utf8')
+  assert.ok(wrapper.includes("from './acp-loader.mjs'"))
+  assert.ok(wrapper.includes('await loadOfficialAcp()'))
+  for (const symbol of ['name', 'inject', 'apply', 'Config']) {
+    assert.ok(wrapper.includes(`export const ${symbol} = acp.${symbol}`))
+  }
+  assert.ok(!/\bexport\s+default\b/.test(wrapper))
+  const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
+  for (const engine of ['antigravity', 'codex', 'claude']) {
+    assert.ok(patch.includes(`id: subagent-acp-${engine === 'antigravity' ? 'antigravity' : `antigravity-${engine}`}`))
+    assert.ok(patch.includes(`name: dsh-multi-subagent/acp-${engine}`))
+  }
+  assert.ok(patch.includes('providerName: antigravity-codex') && patch.includes('providerName: antigravity-claude'))
+})
+
+await checkAsync('link 安装回退：bare import 失败时从 DSH profile 解析官方 ACP', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-multi-link-'))
+  try {
+    const profileDir = join(dir, 'profiles', 'alpha')
+    const pkgDir = join(profileDir, 'node_modules', '@deepseek-ai', 'dsh-subagent-acp')
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(
+      join(profileDir, 'package.json'),
+      JSON.stringify({ name: 'fake-profile', private: true, dependencies: { '@deepseek-ai/dsh-subagent-acp': '0.0.0' } }),
+    )
+    writeFileSync(
+      join(pkgDir, 'package.json'),
+      JSON.stringify({
+        name: '@deepseek-ai/dsh-subagent-acp',
+        version: '0.0.0',
+        type: 'module',
+        exports: { '.': './index.js' },
+      }),
+    )
+    writeFileSync(
+      join(pkgDir, 'index.js'),
+      "export const name = 'fake-acp'\nexport const inject = ['subagents', 'subprocess']\nexport function apply() {}\nexport const Config = { marker: true }\n",
+    )
+    const missing = () => {
+      const error = new Error('Cannot find package @deepseek-ai/dsh-subagent-acp')
+      error.code = 'ERR_MODULE_NOT_FOUND'
+      return error
+    }
+    const importWithBareFailure = (specifier) => {
+      if (specifier === '@deepseek-ai/dsh-subagent-acp') throw missing()
+      return import(specifier)
+    }
+    const fromProfileDir = await loadOfficialAcp({
+      env: { DSH_PROFILE_DIR: profileDir },
+      importModule: importWithBareFailure,
+    })
+    assert.equal(fromProfileDir.name, 'fake-acp')
+    assert.equal(typeof fromProfileDir.apply, 'function')
+    assert.deepEqual(fromProfileDir.inject, ['subagents', 'subprocess'])
+    assert.deepEqual(fromProfileDir.Config, { marker: true })
+    const fromHome = await loadOfficialAcp({ env: { DSH_HOME: dir }, importModule: importWithBareFailure })
+    assert.equal(fromHome.name, 'fake-acp')
+
+    // 非“模块不存在”的错误要原样抛出，不能偷偷回退掩盖官方包内部加载失败。
+    await assert.rejects(
+      () =>
+        loadOfficialAcp({
+          env: { DSH_PROFILE_DIR: profileDir },
+          importModule: () => {
+            const error = new Error('official package syntax error')
+            error.code = 'ERR_INVALID_MODULE_SPECIFIER'
+            throw error
+          },
+        }),
+      /official package syntax error/,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+check('Codex 图标为内嵌的官方 PNG（48×48）', () => {
+  const iconMatch = client.match(/const CODEX_ICON_SRC = 'data:image\/png;base64,([A-Za-z0-9+/=]+)'/)
+  assert.ok(iconMatch, 'CODEX_ICON_SRC 应为 PNG data URL')
+  const bytes = Buffer.from(iconMatch[1], 'base64')
+  assert.deepEqual([...bytes.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  assert.equal(bytes.readUInt32BE(16), 48)
+  assert.equal(bytes.readUInt32BE(20), 48)
+  assert.ok(bytes.length < 8192)
+  assert.deepEqual(bytes, readFileSync(join(root, 'assets', 'codex-icon.png')))
+  assert.ok(readFileSync(join(root, 'assets', 'SOURCES.md'), 'utf8').includes('icon-codex-dark-color.png'))
+  assert.ok(!client.includes('#0f766e'), '不应再保留旧的绿底终端图标')
+})
+
+check('Codex 原生二进制优先于 codex.js，子进程环境按入口设置', () => {
+  const target = CODEX_PLATFORM_TARGETS[`${process.platform}-${process.arch}`]
+  if (target === undefined) return
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-multi-codex-'))
+  const savedPath = process.env.PATH
+  const savedOverride = process.env.ANTIGRAVITY_CODEX
+  const savedElectron = process.env.ELECTRON_RUN_AS_NODE
+  try {
+    const js = join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
+    mkdirSync(dirname(js), { recursive: true })
+    writeFileSync(js, '// fake launcher\n')
+    delete process.env.ANTIGRAVITY_CODEX
+    process.env.PATH = dir
+    let resolved = resolveCodexCommand()
+    assert.ok(resolved !== null)
+    assert.equal(resolved.command, process.execPath)
+    assert.deepEqual(resolved.args, [js])
+
+    const pkgDir = join(dir, 'node_modules', '@openai', 'codex', 'node_modules', target.packageName)
+    const binary = join(pkgDir, 'vendor', target.triple, 'bin', target.executable)
+    mkdirSync(dirname(binary), { recursive: true })
+    writeFileSync(binary, '')
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: target.packageName, version: '0.0.0' }))
+    resolved = resolveCodexCommand()
+    assert.ok(resolved !== null)
+    assert.equal(resolved.command, binary)
+    assert.deepEqual(resolved.args, [])
+
+    process.env.ELECTRON_RUN_AS_NODE = '1'
+    assert.equal(buildChildEnv(resolved).ELECTRON_RUN_AS_NODE, undefined)
+    assert.equal(buildChildEnv({ command: process.execPath, args: [js] }).ELECTRON_RUN_AS_NODE, '1')
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH
+    else process.env.PATH = savedPath
+    if (savedOverride === undefined) delete process.env.ANTIGRAVITY_CODEX
+    else process.env.ANTIGRAVITY_CODEX = savedOverride
+    if (savedElectron === undefined) delete process.env.ELECTRON_RUN_AS_NODE
+    else process.env.ELECTRON_RUN_AS_NODE = savedElectron
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+check('Claude 用量缓存校验：新鲜、过期、换号、窗口重置与 surface 标签', () => {
+  const now = Date.UTC(2026, 11, 16, 12, 0, 0)
+  const fresh = {
+    fetchedAtMs: now - 60_000,
+    accountUuid: 'acct-a',
+    utilization: {
+      limits: [
+        { kind: 'session', percent: 20, resets_at: new Date(now + 3_600_000).toISOString() },
+        {
+          kind: 'weekly_scoped',
+          percent: 15,
+          scope: { surface: { display_name: 'Claude Code' } },
+          resets_at: new Date(now + 86_400_000).toISOString(),
+        },
+      ],
+    },
+  }
+  assert.equal(claudeUsageCacheProblem(fresh, { now, accountUuid: 'acct-a' }), null)
+  assert.equal(claudeUsageCacheProblem(null), 'missing')
+  assert.equal(claudeUsageCacheProblem({ ...fresh, fetchedAtMs: undefined }, { now }), 'missing-timestamp')
+  assert.equal(claudeUsageCacheProblem({ ...fresh, fetchedAtMs: now - 25 * 3_600_000 }, { now }), 'expired')
+  assert.equal(claudeUsageCacheProblem({ ...fresh, fetchedAtMs: now + 10 * 60_000 }, { now }), 'bad-timestamp')
+  assert.equal(claudeUsageCacheProblem(fresh, { now, accountUuid: 'acct-b' }), 'account-changed')
+  assert.equal(claudeUsageCacheProblem({ ...fresh, accountUuid: undefined }, { now, accountUuid: 'acct-b' }), null)
+  assert.equal(
+    claudeUsageCacheProblem(
+      { ...fresh, utilization: { limits: [{ kind: 'session', percent: 20, resets_at: new Date(now - 1000).toISOString() }] } },
+      { now },
+    ),
+    'windows-passed',
+  )
+  const normalized = normalizeClaudeCachedUsage(fresh)
+  assert.equal(normalized.ok, true)
+  assert.equal(normalized.groups[0].buckets[1].label, 'Claude Code · 周')
+})
+
+check('Codex 额度来源区分 DeepSeek、官方与第三方', () => {
+  assert.equal(codexQuotaSource({ baseUrl: 'https://api.deepseek.com', requiresOpenaiAuth: false }), 'deepseek')
+  assert.equal(codexQuotaSource({ baseUrl: '', requiresOpenaiAuth: true }), 'official')
+  assert.equal(codexQuotaSource({ baseUrl: 'https://api.openai.com/v1', requiresOpenaiAuth: true }), 'official')
+  assert.equal(codexQuotaSource({ baseUrl: 'https://openrouter.ai/api/v1', requiresOpenaiAuth: false }), 'third-party')
+  assert.equal(codexQuotaSource({ baseUrl: 'https://openrouter.ai/api/v1', requiresOpenaiAuth: true }), 'official')
+  assert.equal(isOfficialOpenAiBase('https://chatgpt.com'), true)
+  assert.equal(isOfficialOpenAiBase('https://example.com'), false)
+})
+
+check('DeepSeek 余额不再声称 Codex / Claude 共享账户', () => {
+  assert.ok(!client.includes('共用该账户'))
+  assert.ok(!client.includes("'共享'"))
+  assert.ok(client.includes("quota.provider || 'DeepSeek'"))
+  const readme = readFileSync(join(root, 'README.md'), 'utf8')
+  assert.ok(!readme.includes('共享余额'))
+})
+
+check('Codex app-server RPC 状态机：初始化错误、握手与额度响应', () => {
+  const sent = []
+  let final = null
+  const send = (value) => {
+    sent.push(value)
+  }
+  const finish = (value) => {
+    final = value
+  }
+  handleCodexQuotaRpcMessage({ id: 1, error: { message: 'boom init' } }, { send, finish })
+  assert.deepEqual(final, { ok: false, error: 'boom init' })
+  assert.equal(sent.length, 0)
+
+  final = null
+  handleCodexQuotaRpcMessage({ id: 1, result: {} }, { send, finish })
+  assert.equal(final, null)
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].method, 'initialized')
+  assert.equal(sent[1].id, 2)
+  assert.equal(sent[1].method, 'account/rateLimits/read')
+
+  handleCodexQuotaRpcMessage({ method: 'account/rateLimits/updated', params: {} }, { send, finish })
+  assert.equal(final, null)
+  handleCodexQuotaRpcMessage({ id: 2, error: { message: 'authentication required' } }, { send, finish })
+  assert.deepEqual(final, { ok: false, error: 'authentication required' })
+
+  final = null
+  const result = { rateLimits: { primary: { usedPercent: 25, windowDurationMins: 300 } } }
+  handleCodexQuotaRpcMessage({ id: 2, result }, { send, finish })
+  assert.deepEqual(final, { ok: true, result })
+  const normalized = normalizeCodexRateLimits(final.result)
+  assert.equal(normalized.ok, true)
+  assert.equal(normalized.groups[0].buckets[0].label, '5h')
 })
 
 if (failures > 0) {

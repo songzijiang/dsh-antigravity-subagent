@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex ACP 后端",
+    "description": "通过官方 ACP 子智能体后端运行 OpenAI Codex CLI。"
+  }
+}

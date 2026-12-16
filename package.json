@@ -1,6 +1,6 @@
 {
   "name": "dsh-multi-subagent",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "把本机 Antigravity / Codex / Claude Code CLI 接成 DSH 的多引擎子代理：图标随引擎切换，输入框面板控制开关、权限、模型与调用倾向，支持同会话续接",
   "keywords": [
     "dsh",
@@ -18,6 +18,12 @@
   "exports": {
     ".": "./index.js",
     "./client": "./lib/client.js",
+    "./acp-antigravity": "./lib/acp-engine.mjs",
+    "./acp-codex": "./lib/acp-engine.mjs",
+    "./acp-claude": "./lib/acp-engine.mjs",
+    "./acp-antigravity/locale/*.json": "./locale/acp-antigravity/*.json",
+    "./acp-codex/locale/*.json": "./locale/acp-codex/*.json",
+    "./acp-claude/locale/*.json": "./locale/acp-claude/*.json",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
@@ -60,8 +66,13 @@
     "lib/http-utils.mjs",
     "lib/agy-category.mjs",
     "lib/client.js",
+    "lib/acp-engine.mjs",
+    "lib/acp-loader.mjs",
     "cordis.patch.yml",
     "locale/*.json",
+    "locale/acp-*/*.json",
+    "assets/codex-icon.png",
+    "assets/SOURCES.md",
     "icon.svg",
     "README.md",
     "LICENSE"

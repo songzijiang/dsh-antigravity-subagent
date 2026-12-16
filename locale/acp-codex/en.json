@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex ACP backend",
+    "description": "Runs the OpenAI Codex CLI through the official ACP subagent backend."
+  }
+}
