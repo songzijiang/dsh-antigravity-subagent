@@ -15,7 +15,7 @@
 - **分帧转码**：官方 provider 用 NDJSON 分帧，agy 只对 `Content-Length` 分帧有响应，shim 两侧各用各的格式逐条转发。
 - **运行时配置**：`--model` 由 shim 按设置注入（仅允许 `[A-Za-z0-9._-]`）；`session/request_permission` 由 shim 按设置应答（`reject` 回 `cancelled`，`allow` 选第一个 `allow_once`/`allow_always`）。
 - **会话粘滞与 `fresh`**：同一 DSH 会话里多次调用 `antigravity` 时，shim 会拦截 `session/new` 并优先用 `session/load` 续接该会话上一次的 agy 对话（`antigravity-sessions.json` 按 `sid` 记录，原子写），同时过滤 load 重放的历史 `session/update` 避免输出重复；做无关新任务时传 `fresh=true` 可跳过续接、开全新 agy 会话。
-- **调用标题**：工具参数 `title` 必填，约定写成 ``agy调用中：“<prompt 前 80 字>…”``。DSH 的 `liveToolDetail` 会优先取 `title`，会话里那行状态就显示它，而不是直接甩出整段 prompt；`title` 缺失时才回退到 `prompt`。
+- **调用标题**：工具参数 `title` 必填，用几个字概括任务（如「核对页码映射」），不带 `agy调用中：` 前缀、引号，也不照抄 prompt。DSH 的 `liveToolDetail` 会优先取 `title`，会话里那行状态显示为「正在调用agy子代理 · 核对页码映射」；`title` 缺失时才回退到 `prompt`。
 - **实时进度日志**：agy 的 `agent_thought_chunk` / `tool_call` / 状态 / 用量 / 权限应答写成人类可读的 `$DSH_HOME/antigravity-live.log`（写盘前自动脱敏）。双向原始 ACP 报文日志 `antigravity-acp.log` 默认关闭，仅在排障开启 `acpLog` 或 `ANTIGRAVITY_ACP_LOG=1` 时经同样脱敏规则落盘。
 - **后台进度查询**：`antigravity_status` 工具让主会话在后台运行期间查看进度——运行表提供标题与时长，实时日志按各运行启动时的偏移切段，列出工具次数、用量与最近若干行事件。只读，不打断运行（见下方「查看后台任务进度」）。
 - **额度监控**：以本机登录身份跑 `agy -p "/quota" --output-format json` 读官方剩余额度（Gemini / Claude 两组，各含周额度与 5 小时额度）。输入框图标的状态点按当前模型所属组显示绿/黄/红/灰；打开设置、由关调到开、子代理运行前后都会检查。红点时 `antigravity` 工具直接拦下、不启动 agy，并把「额度不足」交回主会话。
