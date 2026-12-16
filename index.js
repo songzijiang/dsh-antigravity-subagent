@@ -25,6 +25,9 @@ import { createStatusTool, STATUS_TOOL_NAME } from './lib/status.mjs'
 import {
   DEFAULT_PROMPT_PRESET,
   emptyUsage,
+  isValidEngine,
+  isValidEngineEffort,
+  isValidModelId,
   isValidPromptPreset,
   loadSettings,
   messageOf,
@@ -46,11 +49,27 @@ function pick(patch) {
   if (Array.isArray(patch.models) && patch.models.length > 0) out.models = patch.models
   if (isValidPromptPreset(patch.promptPreset)) out.promptPreset = patch.promptPreset
   if (typeof patch.customPrompt === 'string') out.customPrompt = normalizeCustomPrompt(patch.customPrompt)
+  if (isValidEngine(patch.engine)) out.engine = patch.engine
+  if (typeof patch.codexModel === 'string' && isValidModelId(patch.codexModel)) out.codexModel = patch.codexModel.trim()
+  if (typeof patch.claudeModel === 'string' && isValidModelId(patch.claudeModel)) out.claudeModel = patch.claudeModel.trim()
+  if (isValidEngineEffort('codex', patch.codexEffort)) out.codexEffort = patch.codexEffort
+  if (isValidEngineEffort('claude', patch.claudeEffort)) out.claudeEffort = patch.claudeEffort
   return out
 }
 
-/** 会话副本只包含这五项；models / acpLog / liveLog 永远只读全局。 */
-const SESSION_KEYS = new Set(['enabled', 'permission', 'model', 'promptPreset', 'customPrompt'])
+/** 会话副本只包含会话级字段；models / acpLog / liveLog 永远只读全局。 */
+const SESSION_KEYS = new Set([
+  'enabled',
+  'engine',
+  'permission',
+  'model',
+  'codexModel',
+  'codexEffort',
+  'claudeModel',
+  'claudeEffort',
+  'promptPreset',
+  'customPrompt',
+])
 
 function createStore(log, onUpdate) {
   let global = loadSettings()
@@ -58,8 +77,13 @@ function createStore(log, onUpdate) {
 
   const copies = (source) => ({
     enabled: source.enabled,
+    engine: source.engine,
     permission: source.permission,
     model: source.model,
+    codexModel: source.codexModel,
+    codexEffort: source.codexEffort,
+    claudeModel: source.claudeModel,
+    claudeEffort: source.claudeEffort,
     promptPreset: source.promptPreset,
     customPrompt: source.customPrompt,
   })
@@ -217,6 +241,7 @@ function createRuns(log) {
         sid: typeof sid === 'string' ? sid : '',
         callId: typeof callId === 'string' ? callId : '',
         title: typeof meta?.title === 'string' ? meta.title.trim() : '',
+        engine: isValidEngine(meta?.engine) ? meta.engine : 'antigravity',
         mode: meta?.mode === 'async' || meta?.mode === 'blocking' ? meta.mode : '',
         liveOffset: Number.isFinite(liveOffset) && liveOffset >= 0 ? liveOffset : -1,
         promptHead: typeof meta?.promptHead === 'string' ? meta.promptHead.trim() : '',
@@ -237,6 +262,7 @@ function createRuns(log) {
         callId: run.callId,
         // 进度快照用：标题、模式、日志起点。前端不展示 promptHead，但状态工具靠它做模糊匹配。
         title: run.title,
+        engine: run.engine,
         mode: run.mode,
         liveOffset: run.liveOffset,
         promptHead: run.promptHead,
@@ -292,7 +318,7 @@ function createRuns(log) {
  * 所以插件装在哪里都不影响 provider 找到 shim；这里在启动时把 shim 及其两个相对依赖
  * 复制过去（内容相同就跳过），保证首次调用前文件就绪。
  */
-const RUNTIME_FILES = ['shim.mjs', 'settings.mjs', 'live-log.mjs']
+const RUNTIME_FILES = ['shim.mjs', 'shim-cli.mjs', 'engines.mjs', 'settings.mjs', 'live-log.mjs']
 
 function prepareRuntime(log) {
   try {

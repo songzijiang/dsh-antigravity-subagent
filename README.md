@@ -2,6 +2,8 @@
 
 把本机 Antigravity CLI（`agy acp`）接成 DSH 的 ACP 子代理。输入框工具行左侧一个图标，点开可以切**开关 / 权限 / 模型**，执行时按这三个值跑。
 
+> 多引擎（新增）：设置面板最上方「引擎」可在 **AGY / Codex / Claude Code** 间切换。三种引擎共享同一个工具、开关、权限、调用倾向/自定义提示词、模型/思考强度控件和实时进度卡片；模型与思考强度按引擎分别记住（`model` 给 agy，`codexModel`/`codexEffort`、`claudeModel`/`claudeEffort` 给另两个引擎）。Codex / Claude Code 直接调用本机 CLI（`codex exec --json`、`claude -p --output-format stream-json`），不新增 npm 依赖；需要本机已登录并可从 PATH 找到对应 CLI（可用 `ANTIGRAVITY_CODEX` / `ANTIGRAVITY_CLAUDE` 覆盖入口）。权限设置映射：`allow` → Codex `--dangerously-bypass-approvals-and-sandbox` / Claude `bypassPermissions`（无确认执行，危险）；`reject` → Codex 只读沙箱 / Claude `dontAsk`。额度预检与红点只适用于 agy；Codex / Claude 不查额度、不阻断调用。它们在 `cordis.patch.yml` 里注册为独立 ACP provider（`antigravity-codex` / `antigravity-claude`），但对外仍是同一个 `antigravity` 工具与设置文件。
+
 ## 前置条件
 
 - 已安装 Google Antigravity CLI（`agy`）并完成静默登录（本插件不处理认证流程）。

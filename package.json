@@ -41,6 +41,8 @@
     "index.js",
     "lib/settings.mjs",
     "lib/shim.mjs",
+    "lib/shim-cli.mjs",
+    "lib/engines.mjs",
     "lib/live-log.mjs",
     "lib/prompts.mjs",
     "lib/delegate.mjs",

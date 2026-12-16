@@ -1,11 +1,13 @@
 # dsh-antigravity-subagent bundle
 #
-# 两条条目：
+# 四条条目：
 #   1) subagent-acp-antigravity —— 官方 @deepseek-ai/dsh-subagent-acp，注册 provider 名 antigravity；
 #      command/args 启动的是我们的 shim：它负责 NDJSON ↔ Content-Length 分帧转码、注入 --model、
 #      按设置应答 session/request_permission，以及按 DSH 会话 id 做会话粘滞（通过 session/load
 #      续接上次 agy 对话，传 fresh=true 时跳过）。
-#   2) dsh-antigravity-subagent —— 本插件宿主半边：设置文件、antigravity 工具、HTTP 数据面。
+#   2) subagent-acp-antigravity-codex / claude —— 同一官方 provider 的另外两个实例，分别启动
+#      shim-cli.mjs codex / claude，把本机 Codex / Claude Code CLI 的 JSON 流翻译成 ACP。
+#   3) dsh-antigravity-subagent —— 本插件宿主半边：设置文件、antigravity 工具、HTTP 数据面。
 #
 # 为什么不写死插件目录：provider 的 args 用 !!js 在激活时读进程环境拼路径，指向
 # $DSH_HOME/antigravity-runtime/shim.mjs；宿主半边 apply 时把 shim 和它的两个相对依赖
@@ -23,6 +25,24 @@
         command: node
         args:
           - !!js "((process.env.DSH_HOME || (process.env.USERPROFILE || process.env.HOME) + '/.dsh') + '/antigravity-runtime/shim.mjs')"
+        permission: reject
+    - id: subagent-acp-antigravity-codex
+      name: '@deepseek-ai/dsh-subagent-acp'
+      config:
+        providerName: antigravity-codex
+        command: node
+        args:
+          - !!js "((process.env.DSH_HOME || (process.env.USERPROFILE || process.env.HOME) + '/.dsh') + '/antigravity-runtime/shim-cli.mjs')"
+          - codex
+        permission: reject
+    - id: subagent-acp-antigravity-claude
+      name: '@deepseek-ai/dsh-subagent-acp'
+      config:
+        providerName: antigravity-claude
+        command: node
+        args:
+          - !!js "((process.env.DSH_HOME || (process.env.USERPROFILE || process.env.HOME) + '/.dsh') + '/antigravity-runtime/shim-cli.mjs')"
+          - claude
         permission: reject
     - id: dsh-antigravity-subagent
       name: dsh-antigravity-subagent
