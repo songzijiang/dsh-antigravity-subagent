@@ -66,7 +66,7 @@ console.log('dsh-multi-subagent 自测')
 
 check('包名/版本/元数据与发布文件清单', () => {
   assert.equal(pkg.name, 'dsh-multi-subagent')
-  assert.equal(pkg.version, '0.4.3')
+  assert.equal(pkg.version, '0.5.0')
   const cliQuotaSource = readFileSync(join(root, 'lib', 'cli-quota.mjs'), 'utf8')
   assert.ok(cliQuotaSource.includes(`clientInfo: { name: 'dsh-multi-subagent', title: 'DSH multi-subagent', version: '${pkg.version}' }`))
   assert.equal(pkg.meta.title, '多引擎子代理')
@@ -171,6 +171,19 @@ check('面板锚点始终留在视口内', () => {
       assert.ok(anchor.left >= 8 && anchor.left + anchor.width <= 792, '横向越界')
     }
   }
+})
+
+check('首次实际写入分类补丁后，客户端收到重启标志并明确提示', () => {
+  const host = readFileSync(join(root, 'index.js'), 'utf8')
+  assert.ok(host.includes("Symbol.for('dsh-multi-subagent.uiPatchRestartRequired')"))
+  assert.ok(host.includes("uiPatch.status === 'applied'"))
+  assert.ok(host.includes('globalThis[UI_PATCH_RESTART_KEY] = true'))
+  assert.ok(host.includes('globalThis[UI_PATCH_RESTART_KEY] === true'))
+  assert.ok(host.includes('mountStateRoutes(ctx, { store, runs, log, uiPatchRestartRequired })'))
+  assert.ok(client.includes('state.uiPatchRestartRequired === true'))
+  assert.ok(client.includes('子代理分类补丁已写入，需要完全重启 DSH 才生效。'))
+  assert.ok(client.includes('uiPatchNoticeAcknowledged'))
+  assert.ok(client.includes("ReactDOM.createPortal(restartNotice, document.body)"))
 })
 
 check('CLI 模型 ID 支持 [1M] 后缀，effort 允许 Codex 的 max/minimal', () => {
@@ -740,7 +753,12 @@ await checkAsync('HTTP 路由：/events 按 callId 窗口隔离，/runs 不出 p
       return () => {}
     },
   }
-  const dispose = mountStateRoutes(ctx, { store, runs: fakeRuns, log: { warn() {}, info() {} } })
+  const dispose = mountStateRoutes(ctx, {
+    store,
+    runs: fakeRuns,
+    log: { warn() {}, info() {} },
+    uiPatchRestartRequired: true,
+  })
   const savedLogPath = process.env.ANTIGRAVITY_LIVE_LOG
   process.env.ANTIGRAVITY_LIVE_LOG = logFile
   try {
@@ -792,6 +810,7 @@ await checkAsync('HTTP 路由：/events 按 callId 窗口隔离，/runs 不出 p
     assert.equal(state.body.ok, true)
     assert.equal(state.body.global.usage, undefined)
     assert.equal(state.body.usage.runs, 2)
+    assert.equal(state.body.uiPatchRestartRequired, true)
 
     // runTag 精确隔离并发交错的日志（即使偏移窗口无法区分先后写入）。
     writeFileSync(
@@ -820,6 +839,58 @@ await checkAsync('HTTP 路由：/events 按 callId 窗口隔离，/runs 不出 p
     else process.env.ANTIGRAVITY_LIVE_LOG = savedLogPath
     dispose?.()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('HTTP 路由：未实际写入分类补丁时不提示重启', async () => {
+  const { mountStateRoutes, STATE_PATH } = await import('../lib/routes.mjs')
+  const handlers = {}
+  const ctx = {
+    get(name) {
+      if (name === 'webServer') {
+        return {
+          register(route) {
+            handlers[route.path] = route.handler
+            return () => {}
+          },
+        }
+      }
+      return undefined
+    },
+    inject() {
+      return () => {}
+    },
+  }
+  const dispose = mountStateRoutes(ctx, {
+    store: { global: () => ({ enabled: true, usage: {} }), usage: () => null },
+    runs: {},
+    log: { warn() {}, info() {} },
+  })
+  try {
+    const body = await new Promise((resolve, reject) => {
+      const res = {
+        statusCode: 0,
+        setHeader() {},
+        end(chunk) {
+          try {
+            resolve(JSON.parse(String(chunk)))
+          } catch (error) {
+            reject(error)
+          }
+        },
+      }
+      const req = {
+        method: 'GET',
+        url: '/api/dsh-multi-subagent/state',
+        headers: { host: '127.0.0.1:56458', 'sec-fetch-site': 'same-origin' },
+        socket: { remoteAddress: '127.0.0.1' },
+      }
+      Promise.resolve(handlers[STATE_PATH](req, res)).catch(reject)
+    })
+    assert.equal(body.ok, true)
+    assert.equal(body.uiPatchRestartRequired, false)
+  } finally {
+    dispose?.()
   }
 })
 

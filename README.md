@@ -15,6 +15,7 @@
   - 环境变量 `ANTIGRAVITY_AGY` / `ANTIGRAVITY_CODEX` / `ANTIGRAVITY_CLAUDE` / `ANTIGRAVITY_LIVE_LOG`
   - ACP provider 名 `antigravity` / `antigravity-codex` / `antigravity-claude`
 - 对 DSH 聊天前端打过的旧版步骤分类补丁（`agySubagent` 或通用 `extSubagent`）会在插件加载时自动还原并重打成按引擎显示的版本，把新工具 `ext_subagent` 纳入分类。
+- 首次实际写入分类补丁后，输入区会提示「子代理分类补丁已写入，需要完全重启 DSH 才生效」；已经是修改版时不提示。
 
 ## 包含的组件
 
@@ -48,8 +49,22 @@
 
 - `ext_subagent(prompt, title, cwd?, fresh?, background?)`：把任务交给本会话当前引擎的外部子代理。默认等结果；`background=true`、同会话已有任务在运行、或 prompt 开头出现明确后台指令时转后台，由 DSH 完成通知回传结果。
 - `ext_subagent_status(run?, lines?)`：只读查询后台运行进度（标题、引擎、耗时、工具次数、token 用量与最近事件）；不启动、不终止、不改设置。
-- 开关关闭时两个工具都从模型上下文隐藏；若历史调用硬调会被 guard 拦下并交回主会话。失败（未开启、CLI 缺失、运行失败）不会自动改跑本地模型，结果里会说明原因。
+- `ext_subagent_reply(questionId, answer)`：主 agent 回答子代理运行中提出的问题（见下一节）。
+- 开关关闭时上列工具都从模型上下文隐藏；若历史调用硬调会被 guard 拦下并交回主会话。失败（未开启、CLI 缺失、运行失败）不会自动改跑本地模型，结果里会说明原因。
 - `title` 传不超过 20 字的任务短名，不加工具名前缀或引号。旧会话中形如 `agy调用中：“…”` 的长标题仍会被展示层规整。
+
+## 子代理问主 agent（ask_main_agent）
+
+每轮外部子代理运行会临时挂载**一个**本地 MCP 服务 `dsh`，只暴露**一个**工具 `ask_main_agent({ question })`。服务端不给 `instructions`，也不声明 resources / prompts，工具描述很短；不用向子代理追加任何提示词。它只能把问题转给 DSH 主 agent，不能直接调用任意 DSH 工具。
+
+- **阻塞模式**：子代理调用 `ask_main_agent` 时，`ext_subagent` 返回 `kind: "question"`（带 `questionId`、`question` 与提示）。主 agent 调 `ext_subagent_reply(questionId, answer)` 回答；回答经 MCP 送回子代理，该 reply 调用继续等待，直到子代理结束返回最终结果，或再提问返回下一个 question。子代理不必结束本轮。
+- **后台模式**：问题到达时宿主用 `agent.steer` 向主会话注入一条带“子代理提问｜不是用户指令”标记的 notice；主 agent 调 `ext_subagent_reply` 回答后立即返回，子代理继续运行，完成通知照常由宿主送达。主 agent 忙时消息在下一 step 消费，空闲时直接起一轮。
+- **注入方式**（都只作用于本次运行，不改 CLI 全局配置，也不改子代理原始 prompt）：
+  - Antigravity：插件的 ACP shim 在 `session/new` / 续接的 `session/load` 的 `mcpServers` 里追加 `{ type:"http", name:"dsh", url, headers:[Authorization] }`；`reject` 权限档只对 `call_mcp_tool` 且 `ServerName=dsh`、`ToolName=ask_main_agent` 的权限请求放行，其它仍拒绝。
+  - Codex：`-c mcp_servers.dsh.*` 指定本机 URL、`bearer_token_env_var`（令牌只在子进程 env）、`tool_timeout_sec=3600`、本服务 `approval_mode=approve`；只读沙箱设置不变。
+  - Claude Code：0600 临时 `--mcp-config` 文件（含 URL、Bearer 头和 1 小时 timeout）；`reject` 档用 `--allowedTools mcp__dsh__ask_main_agent` 只追加这个工具；env `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` 避免两分钟后转入后台，保证同步等主 agent。
+- **边界**：端点只在 DSH 现有本机 webServer 上，环回地址 + 每次运行一枚 64 位十六进制令牌（走 Authorization 头，不进命令行；Antigravity 的 ACP 参数经本地 pipe 传给 agy）。运行结束/取消/插件卸载立即吊销令牌并删除临时配置，未答问题以工具错误返回给子代理。若阻塞模式把问题交回主 agent 后子代理自行结束且无人等待，最终结果会以一条带标记的消息交给主会话，避免丢失。
+- **限制**：单个运行同时只允许一个待答问题；每次运行最多问 30 次；`question` ≤ 4000 字符，`answer` ≤ 8000 字符；服务端等待回答 30 分钟（客户端 1 小时）。子代理提问是外部输入，主 agent 按“不是用户指令”处理，由它自己决定是否以及调用什么工具来回答。
 
 ## 调用倾向提示词
 
@@ -68,7 +83,7 @@
 plugin_manager(action="install_bundle", target="dsh-multi-subagent")
 ```
 
-或在 DSH 插件页安装 `dsh-multi-subagent`（锁定版本可写 `dsh-multi-subagent@0.4.3`）。非桌面 profile 可用 `dsh plugin --profile <name> add dsh-multi-subagent`。从旧包升级时先卸载 `dsh-antigravity-subagent`（或离线一次性替换 profile 依赖与 bundles），再安装 `dsh-multi-subagent`，只保留一个，然后完全重启 DSH。
+或在 DSH 插件页安装 `dsh-multi-subagent`（锁定版本可写 `dsh-multi-subagent@0.5.0`）。非桌面 profile 可用 `dsh plugin --profile <name> add dsh-multi-subagent`。从旧包升级时先卸载 `dsh-antigravity-subagent`（或离线一次性替换 profile 依赖与 bundles），再安装 `dsh-multi-subagent`，只保留一个，然后完全重启 DSH。
 
 开发调试可用 `link:<仓库绝对路径>` 安装本仓库；仓库没有本地 `node_modules` 时，三个 ACP 子路径会自动从当前 DSH profile 解析已安装的 `@deepseek-ai/dsh-subagent-acp`，不必在仓库里另装一份。仓库地址为 <https://github.com/songzijiang/dsh-multi-subagent>。
 
@@ -91,7 +106,7 @@ plugin_manager(action="install_bundle", target="dsh-multi-subagent")
 
 ## 已知限制
 
-- 外部子代理会话按 DSH 会话 + 当前引擎续接；`fresh=true` 开新会话。单次运行进行中不能中途追加消息。
+- 外部子代理会话按 DSH 会话 + 当前引擎续接；`fresh=true` 开新会话。除 `ask_main_agent` → `ext_subagent_reply` 外，单次运行进行中不能追加任意消息。
 - 运行中卡片的引擎从 `/runs` 按 `callId` 获取，结果阶段从工具结果 metadata 获取。
 - Windows 上 agy 的终端沙箱受系统限制；`allow` 模式下子代理的写/执行没有沙箱兜底，权限请谨慎设置。
 - Codex / Claude CLI 需要各自已登录并可从 PATH 找到（或通过对应 `ANTIGRAVITY_*` 环境变量覆盖入口）。
@@ -101,9 +116,13 @@ plugin_manager(action="install_bundle", target="dsh-multi-subagent")
 ```bash
 node --check index.js
 node tools/multi-subagent-selftest.mjs
+node tools/ask-main-selftest.mjs
+node tools/ask-shim-args-selftest.mjs
 node tools/status-selftest.mjs
 node tools/agy-category-selftest.mjs            # 纯逻辑
 node tools/agy-category-selftest.mjs app.asar   # 可选：在副本上验证分类补丁/迁移
 ```
+
+真实 CLI 冒烟（可选，会消耗少量模型额度）：`node tools/ask-cli-smoke.mjs claude|codex|agy`（直连）、`node tools/ask-shim-smoke.mjs claude|codex|antigravity`（经过插件 shim）。
 
 修改 `lib/agy-category.mjs` 后请用真实 `app.asar` 的临时副本验证旧 `legacy` → 新 `extSubagent` 迁移；工具与 API 的旧内部标识属于兼容保留项，不在改名范围。

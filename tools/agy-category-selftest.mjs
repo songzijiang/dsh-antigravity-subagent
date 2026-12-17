@@ -10,6 +10,7 @@ import path from 'node:path'
 import {
   RULES, V1_RULES, LEGACY_RULES, MARKER, ENGINE_MARKER, LEGACY_MARKER, patchedText, restoreLegacyText,
   restoreGenericText, inspectAgyCategory, applyAgyCategoryInPlace, revertAgyCategoryInPlace, ensureAgyCategory,
+  LEGACY_LABEL_FIXES, hasLegacyEngineLabels, upgradeEngineLabels,
 } from '../lib/agy-category.mjs'
 
 // Electron-as-Node 会把 .asar 路径当虚拟目录；测试自己复制/清理副本时直接按真实文件走。
@@ -26,11 +27,16 @@ assert.ok(!patched.includes('agySubagent'), '旧分类键不应出现在新补�
 assert.ok(patched.includes(ENGINE_MARKER), '新补丁应带按引擎细分的标记')
 assert.ok(patched.includes('extSubagentEngineKind(activity(call.name),tool,isRunningTool(tool));'))
 assert.ok(patched.includes('window.__dshMultiSubagentStepEngine'))
-for (const needle of [
-  '正在调用 Antigravity 子代理', '正在调用 Codex 子代理', '正在调用 Claude Code 子代理',
-  '准备调用 Codex 子代理', '已调用 Claude Code 子代理',
-  'Calling Codex subagent', 'Preparing to call Antigravity subagent', 'Called Codex subagent',
-]) assert.ok(patched.includes(needle), '缺少引擎专属文案: ' + needle)
+for (const title of ['Antigravity', 'Codex', 'Claude Code']) {
+  for (const needle of [
+    `正在调用 ${title}`, `准备调用 ${title}`, `已调用 ${title}`,
+    `Calling ${title}`, `Preparing to call ${title}`, `Called ${title}`,
+  ]) assert.ok(patched.includes(needle), '缺少引擎专属文案: ' + needle)
+  for (const needle of [
+    `正在调用 ${title} 子代理`, `准备调用 ${title} 子代理`, `已调用 ${title} 子代理`,
+    `Calling ${title} subagent`, `Preparing to call ${title} subagent`, `Called ${title} subagent`,
+  ]) assert.ok(!patched.includes(needle), '引擎专属文案不应再带子代理后缀: ' + needle)
+}
 for (const kind of ['extSubagentAntigravity', 'extSubagentCodex', 'extSubagentClaude']) {
   assert.ok(patched.includes(`${kind}:(0,react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives_client.IconAgentsOutlineRegular,{size:14}),`), '缺少图标别名 ' + kind)
 }
@@ -50,7 +56,16 @@ assert.equal(restored, unpatched)
 const migrated = patchedText(restored)
 assert.ok(migrated.includes(MARKER) && !migrated.includes(LEGACY_MARKER))
 assert.ok(migrated.includes('正在调用外部子代理') && migrated.includes('ext_subagent'))
-assert.ok(migrated.includes(ENGINE_MARKER) && migrated.includes('正在调用 Codex 子代理'))
+assert.ok(migrated.includes(ENGINE_MARKER) && migrated.includes('正在调用 Codex'))
+
+// 1c) 已是按引擎细分的旧标签（引擎名后仍带「子代理」）→ 逐条升级为只显示引擎名
+const oldLabelPatched = LEGACY_LABEL_FIXES.reduce((text, [from, to]) => text.replace(to, from), patched)
+assert.ok(hasLegacyEngineLabels(oldLabelPatched))
+assert.ok(!hasLegacyEngineLabels(patched))
+assert.ok(oldLabelPatched.includes('正在调用 Antigravity 子代理'))
+assert.equal(patchedText(oldLabelPatched), patched)
+assert.ok(!upgradeEngineLabels(oldLabelPatched).includes('正在调用 Antigravity 子代理'))
+assert.throws(() => patchedText(oldLabelPatched.replace(LEGACY_LABEL_FIXES[0][0], '')), /旧版引擎标签结构与预期不一致/)
 
 // 2) 缺一条锚点 → 抛错（不匹配的旧 DSH 不会被半写）
 const broken = RULES.slice(0, -1).map(r => r.from).join('\n')
@@ -106,6 +121,7 @@ try {
     const skipped = ensureAgyCategory({ asarPath: copy, stageDir: work, log })
     assert.equal(skipped.status, 'already-patched')
     assert.ok(logs.some(m => m.startsWith('info ') && m.includes('已自动应用')))
+    assert.ok(logs.some(m => m.includes('需要完全重启 DSH 才生效')))
     assert.ok(logs.some(m => m.startsWith('info ') && m.includes('已是修改版')))
     assert.equal(revertAgyCategoryInPlace(copy, { stageDir: work }).status, 'reverted')
     console.log('asar copy integration (apply/idempotent/revert/ensure): ok')

@@ -17,9 +17,11 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } fr
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { createAntigravityTool } from './lib/delegate.mjs'
+import { createAskHub } from './lib/ask-main.mjs'
+import { createSubagentTools } from './lib/delegate.mjs'
 import { createDisclosure } from './lib/gate.mjs'
-import { TOOL_NAME, STATUS_TOOL_NAME } from './lib/identity.mjs'
+import { ASK_MCP_PATH, REPLY_TOOL_NAME, STATUS_TOOL_NAME, TOOL_NAME } from './lib/identity.mjs'
+import { mountWebServerRoutes } from './lib/http-utils.mjs'
 import { setCliQuotaLogger } from './lib/cli-quota.mjs'
 import { setModelLogger } from './lib/cli-models.mjs'
 import { setQuotaLogger } from './lib/quota.mjs'
@@ -42,6 +44,9 @@ import { ensureAgyCategory } from './lib/agy-category.mjs'
 
 export const name = 'multi-subagent'
 export const inject = ['tools']
+
+/** 本进程内是否曾实际写入分类补丁；插件热重载后仍要继续提示，直到完全重启 DSH。 */
+const UI_PATCH_RESTART_KEY = Symbol.for('dsh-multi-subagent.uiPatchRestartRequired')
 
 function pick(patch) {
   const out = {}
@@ -279,6 +284,10 @@ function createRuns(log) {
       })
       return id
     },
+    /** 取运行记录本身（宿主工具与问主 agent 通道路由用）。 */
+    get(id) {
+      return typeof id === 'string' ? runs.get(id) : undefined
+    },
     remove(id) {
       if (typeof id !== 'string') return
       const run = runs.get(id)
@@ -373,7 +382,7 @@ function createRuns(log) {
  * 所以插件装在哪里都不影响 provider 找到 shim；这里在启动时把 shim 及其两个相对依赖
  * 复制过去（内容相同就跳过），保证首次调用前文件就绪。
  */
-const RUNTIME_FILES = ['shim.mjs', 'shim-cli.mjs', 'engines.mjs', 'settings.mjs', 'live-log.mjs']
+const RUNTIME_FILES = ['shim.mjs', 'shim-cli.mjs', 'engines.mjs', 'settings.mjs', 'live-log.mjs', 'ask-inject.mjs', 'identity.mjs']
 
 function prepareRuntime(log) {
   try {
@@ -439,8 +448,16 @@ export function apply(ctx, config = {}) {
   // 每次加载插件时检测一次：已是修改版直接跳过；原版且锚点匹配就原地补上 agy 分组；
   // DSH 结构变了（锚点对不上）则只记日志跳过，等插件更新适配。任何失败都不影响插件本体。
   let uiPatchState = 'unknown'
+  let uiPatchRestartRequired = globalThis[UI_PATCH_RESTART_KEY] === true
   try {
-    uiPatchState = ensureAgyCategory({ log }).status
+    const uiPatch = ensureAgyCategory({ log })
+    uiPatchState = uiPatch.status
+    // 只有本次真的改写了 app.asar 才提示：已打补丁的常规启动不该再让用户重启。
+    // 热重载后再次 apply 会看到 already-patched，因此用进程级标记保持提示到真正重启。
+    if (uiPatch.status === 'applied') {
+      uiPatchRestartRequired = true
+      globalThis[UI_PATCH_RESTART_KEY] = true
+    }
   } catch (error) {
     uiPatchState = `failed: ${messageOf(error)}`
     log.warn(`子代理步骤分类补丁自动检测异常（已跳过）：${messageOf(error)}`)
@@ -458,6 +475,24 @@ export function apply(ctx, config = {}) {
   const runs = createRuns(log)
   const disposers = []
 
+  const getWebServer = () => {
+    try {
+      return typeof ctx.get === 'function' ? ctx.get('webServer', false) : ctx.webServer
+    } catch {
+      return undefined
+    }
+  }
+  const askHub = createAskHub({
+    log,
+    origin: () => {
+      try {
+        return getWebServer()?.getOrigin?.() ?? ''
+      } catch {
+        return ''
+      }
+    },
+  })
+
   const getSubagents = () => {
     try {
       const viaGet = typeof ctx.get === 'function' ? ctx.get('subagents', false) : undefined
@@ -469,11 +504,13 @@ export function apply(ctx, config = {}) {
 
   let toolState = 'unknown'
   try {
-    const tool = createAntigravityTool({ getSubagents, store, runs, log })
-    const disposeTool = ctx.tools.register(tool)
+    const tools = createSubagentTools({ getSubagents, store, runs, log, hub: askHub })
+    const disposeTool = ctx.tools.register(tools.tool)
     if (typeof disposeTool === 'function') disposers.push(disposeTool)
+    const disposeReply = ctx.tools.register(tools.replyTool)
+    if (typeof disposeReply === 'function') disposers.push(disposeReply)
     toolState = 'ok'
-    log.info(`已注册 ${TOOL_NAME} 工具`)
+    log.info(`已注册 ${TOOL_NAME} / ${REPLY_TOOL_NAME} 工具`)
   } catch (error) {
     toolState = `failed: ${messageOf(error)}`
     log.warn(`注册 ${TOOL_NAME} 工具失败：${messageOf(error)}`)
@@ -495,10 +532,10 @@ export function apply(ctx, config = {}) {
 
   let disclosureState = 'unknown'
   try {
-    const disclosure = createDisclosure(ctx, { store, log, toolNames: [TOOL_NAME, STATUS_TOOL_NAME] })
+    const disclosure = createDisclosure(ctx, { store, log, toolNames: [TOOL_NAME, STATUS_TOOL_NAME, REPLY_TOOL_NAME] })
     notifyState = (sid) => disclosure.resync(sid)
     disclosureState = 'ok'
-    log.info(`披露层已就绪：${TOOL_NAME} / ${STATUS_TOOL_NAME} 按会话开关决定是否进模型上下文`)
+    log.info(`披露层已就绪：${TOOL_NAME} / ${STATUS_TOOL_NAME} / ${REPLY_TOOL_NAME} 按会话开关决定是否进模型上下文`)
   } catch (error) {
     disclosureState = `failed: ${messageOf(error)}`
     log.warn(`披露层挂载失败（工具将始终可见）：${messageOf(error)}`)
@@ -506,7 +543,7 @@ export function apply(ctx, config = {}) {
 
   let routeState = 'unknown'
   try {
-    const disposeRoutes = mountStateRoutes(ctx, { store, runs, log })
+    const disposeRoutes = mountStateRoutes(ctx, { store, runs, log, uiPatchRestartRequired })
     if (typeof disposeRoutes === 'function') disposers.push(disposeRoutes)
     routeState = 'ok'
     log.info('状态接口已交给 webServer 挂载')
@@ -515,12 +552,37 @@ export function apply(ctx, config = {}) {
     log.warn(`挂载状态接口失败：${messageOf(error)}`)
   }
 
-  fileLog(`BOOT tool=${toolState} status=${statusState} disclosure=${disclosureState} routes=${routeState} uiPatch=${uiPatchState} subagents=${typeof getSubagents()?.startActivation === 'function'}`)
+  let askRouteState = 'unknown'
+  try {
+    const disposeAskRoute = mountWebServerRoutes(
+      ctx,
+      [{
+        kind: 'exact',
+        path: ASK_MCP_PATH,
+        auth: 'anonymous',
+        handler: (req, res) => askHub.handleHttp(req, res),
+      }],
+      { log },
+    )
+    if (typeof disposeAskRoute === 'function') disposers.push(disposeAskRoute)
+    askRouteState = 'ok'
+    log.info(`子代理问主 agent 的 MCP 端点已交给 webServer（${ASK_MCP_PATH}）`)
+  } catch (error) {
+    askRouteState = `failed: ${messageOf(error)}`
+    log.warn(`挂载子代理问询端点失败：${messageOf(error)}`)
+  }
+
+  fileLog(`BOOT tool=${toolState} status=${statusState} disclosure=${disclosureState} routes=${routeState} ask=${askRouteState} uiPatch=${uiPatchState} subagents=${typeof getSubagents()?.startActivation === 'function'}`)
 
   ctx.effect(() => () => {
     fileLog('SHUTDOWN disposing')
     try {
       runs.clear()
+    } catch {
+      /* ignore */
+    }
+    try {
+      askHub.dispose()
     } catch {
       /* ignore */
     }

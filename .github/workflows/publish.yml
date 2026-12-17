@@ -39,6 +39,8 @@ jobs:
           node --check index.js
           node --check lib/acp-engine.mjs
           node --check lib/acp-loader.mjs
+          node --check lib/ask-inject.mjs
+          node --check lib/ask-main.mjs
           node --check lib/engines.mjs
           node --check lib/cli-models.mjs
           node --check lib/cli-quota.mjs
@@ -46,6 +48,8 @@ jobs:
           node --check lib/shim.mjs
           node --check lib/client.js
           node tools/multi-subagent-selftest.mjs
+          node tools/ask-main-selftest.mjs
+          node tools/ask-shim-args-selftest.mjs
           node tools/status-selftest.mjs
           node tools/agy-category-selftest.mjs
 
