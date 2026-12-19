@@ -21,7 +21,7 @@
 #
 # 可按需改：
 #   command       跑 shim 的 node（默认 node，需 Node 20+）
-#   env.ANTIGRAVITY_AGY   覆盖 agy.exe 路径（默认 ~/.gemini/bin/agy.exe）
+#   env.ANTIGRAVITY_AGY   覆盖 agy.exe 路径（默认先查 PATH，再回退 %LOCALAPPDATA%\agy\bin 与 ~/.gemini/bin）
 #   permission    这里写 reject 只是兜底；实际决策由 shim 按设置文件应答
 - insert:
     - id: subagent-acp-antigravity

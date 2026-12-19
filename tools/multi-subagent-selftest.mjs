@@ -33,6 +33,7 @@ import {
   isValidModelId,
   normalizeSettings,
   readSessionOverride,
+  resolveAgyExecutable,
   writeSessionOverride,
 } from '../lib/settings.mjs'
 import { createStatusTool } from '../lib/status.mjs'
@@ -66,7 +67,7 @@ console.log('dsh-multi-subagent 自测')
 
 check('包名/版本/元数据与发布文件清单', () => {
   assert.equal(pkg.name, 'dsh-multi-subagent')
-  assert.equal(pkg.version, '0.5.1')
+  assert.equal(pkg.version, '0.5.2')
   const cliQuotaSource = readFileSync(join(root, 'lib', 'cli-quota.mjs'), 'utf8')
   assert.ok(cliQuotaSource.includes(`clientInfo: { name: 'dsh-multi-subagent', title: 'DSH multi-subagent', version: '${pkg.version}' }`))
   assert.equal(pkg.meta.title, '多引擎子代理')
@@ -635,6 +636,49 @@ check('会话覆盖保留合法 runTag，非法 runTag 归空', () => {
     assert.equal(readSessionOverride().runTag, 'abc123def456')
     writeSessionOverride({ runTag: '../../evil tag' })
     assert.equal(readSessionOverride().runTag, '')
+  } finally {
+    clearSessionOverride()
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+check('agy 入口优先使用 PATH（支持带引号目录），Windows 再回退常见安装目录', () => {
+  const home = join(tmpdir(), 'dsh-multi-agy-home')
+  const exeName = process.platform === 'win32' ? 'agy.exe' : 'agy'
+  const bin = join(home, 'agy bin')
+  const exe = join(bin, exeName)
+  const viaPath = resolveAgyExecutable({
+    env: { PATH: `"${bin}"` },
+    home,
+    fileExists: (candidate) => candidate === exe,
+  })
+  assert.equal(viaPath, exe, 'PATH 中的带引号目录也应被正确解析')
+  if (process.platform === 'win32') {
+    const localAppData = join(home, 'local-appdata')
+    const fallback = join(localAppData, 'agy', 'bin', 'agy.exe')
+    const resolved = resolveAgyExecutable({
+      env: { PATH: '', LOCALAPPDATA: localAppData },
+      home,
+      fileExists: (candidate) => candidate === fallback,
+    })
+    assert.equal(resolved, fallback, 'PATH 找不到时应回退 %LOCALAPPDATA%\\agy\\bin')
+  }
+})
+
+check('会话覆盖传递宿主解析的绝对 agyPath，拒绝相对路径与 NUL', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-multi-agy-override-'))
+  const savedHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dir
+  try {
+    const absolute = join(dir, 'custom', 'agy.exe')
+    writeSessionOverride({ enabled: true, engine: 'antigravity', agyPath: absolute })
+    assert.equal(readSessionOverride().agyPath, absolute)
+    writeSessionOverride({ enabled: true, engine: 'antigravity', agyPath: 'agy.exe' })
+    assert.equal(readSessionOverride().agyPath, undefined)
+    writeSessionOverride({ enabled: true, engine: 'antigravity', agyPath: `${absolute}\0x` })
+    assert.equal(readSessionOverride().agyPath, undefined)
   } finally {
     clearSessionOverride()
     if (savedHome === undefined) delete process.env.DSH_HOME
