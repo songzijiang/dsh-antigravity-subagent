@@ -66,11 +66,13 @@ console.log('dsh-multi-subagent 自测')
 
 check('包名/版本/元数据与发布文件清单', () => {
   assert.equal(pkg.name, 'dsh-multi-subagent')
-  assert.equal(pkg.version, '0.5.0')
+  assert.equal(pkg.version, '0.5.1')
   const cliQuotaSource = readFileSync(join(root, 'lib', 'cli-quota.mjs'), 'utf8')
   assert.ok(cliQuotaSource.includes(`clientInfo: { name: 'dsh-multi-subagent', title: 'DSH multi-subagent', version: '${pkg.version}' }`))
   assert.equal(pkg.meta.title, '多引擎子代理')
   assert.equal(pkg.repository.url, 'git+https://github.com/songzijiang/dsh-multi-subagent.git')
+  assert.equal(pkg.dependencies?.['@deepseek-ai/dsh-subagent-acp'], '>=0.3.0-rc.1 <0.4.0-0')
+  assert.equal(pkg.peerDependencies?.['@deepseek-ai/dsh-subagent-acp'], undefined, 'DSH Desktop 不自动安装 peer，必须改为普通依赖')
   assert.ok(pkg.files.includes('lib/identity.mjs'))
   for (const file of pkg.files) {
     if (file.includes('*')) continue

@@ -43,7 +43,7 @@
 - 额度显示：按当前引擎实际接入的服务商显示——agy 走原有 `/quota`；Codex 官方账号走 app-server 的 `account/rateLimits/read`；Claude 官方账号读取 Claude Code 写入 `~/.claude.json` 的 `cachedUsageUtilization`（超过 24 小时、账号不匹配或所有窗口都已重置时不展示旧数据，并提示去 Claude Code 里执行 `/usage` 刷新）；Codex 或 Claude 的 provider 指向 DeepSeek API 时，显示该 DeepSeek 账户的余额（`/user/balance`），卡片注明当前引擎经 DeepSeek API 接入。API Key 按量计费不显示订阅窗口，第三方网关没有额度接口时显示中性提示。额度只用于显示，不参与预检拦截；查询结果缓存 10 分钟并可手动刷新（失败保留旧值）。API key 只在后端读取后用于对应接口，不写日志、不返回前端。
 - 界面 14×14 图标随引擎即时切换（Antigravity 用原图标，Codex 用 ChatGPT 的六瓣结标志，Claude Code 为暖橙星芒）；输入框 tooltip、面板标题、运行中/完成卡片标题与统计文字也使用当前引擎名。Codex 图标来源与商标声明见 `assets/SOURCES.md`。
 - DSH 过程组的步骤头同样显示具体引擎，例如「正在调用 Codex 子代理」「已调用 Claude Code 子代理」：运行中的步骤读本会话当前选定的引擎，结束后的步骤读工具结果自带的 `meta.engine`，之后切引擎或刷新页面都不会改错历史条目；取不到引擎时仍显示通用的「外部子代理」。
-- `dsh-multi-subagent` 需要 Node.js 20+ 与和宿主同版本的 `@deepseek-ai/dsh-subagent-acp`。当前主要支持 Windows。
+- `dsh-multi-subagent` 需要 Node.js 20+；正常安装会带装兼容版本的 `@deepseek-ai/dsh-subagent-acp`。当前主要支持 Windows。
 
 ## 工具
 
@@ -83,9 +83,9 @@
 plugin_manager(action="install_bundle", target="dsh-multi-subagent")
 ```
 
-或在 DSH 插件页安装 `dsh-multi-subagent`（锁定版本可写 `dsh-multi-subagent@0.5.0`）。非桌面 profile 可用 `dsh plugin --profile <name> add dsh-multi-subagent`。从旧包升级时先卸载 `dsh-antigravity-subagent`（或离线一次性替换 profile 依赖与 bundles），再安装 `dsh-multi-subagent`，只保留一个，然后完全重启 DSH。
+或在 DSH 插件页安装 `dsh-multi-subagent`（锁定版本可写 `dsh-multi-subagent@0.5.1`）。非桌面 profile 可用 `dsh plugin --profile <name> add dsh-multi-subagent`。`@deepseek-ai/dsh-subagent-acp` 是本包的普通依赖，会随插件一起装进 profile；DSH Desktop 的 profile 关闭了 pnpm 的 peer 自动安装，因此不要把它改回 `peerDependencies`。从旧包升级时先卸载 `dsh-antigravity-subagent`（或离线一次性替换 profile 依赖与 bundles），再安装 `dsh-multi-subagent`，只保留一个，然后完全重启 DSH。
 
-开发调试可用 `link:<仓库绝对路径>` 安装本仓库；仓库没有本地 `node_modules` 时，三个 ACP 子路径会自动从当前 DSH profile 解析已安装的 `@deepseek-ai/dsh-subagent-acp`，不必在仓库里另装一份。仓库地址为 <https://github.com/songzijiang/dsh-multi-subagent>。
+开发调试可用 `link:<仓库绝对路径>` 安装本仓库。`link:` 不会安装本仓库的普通依赖：仓库没有本地 `node_modules` 时，三个 ACP 子路径会自动从当前 DSH profile 解析已安装的 `@deepseek-ai/dsh-subagent-acp`；profile 里也没有时，需要先在仓库安装依赖，或在 profile 显式安装兼容版本后完全重启 DSH。仓库地址为 <https://github.com/songzijiang/dsh-multi-subagent>。
 
 ## 运行时与数据
 

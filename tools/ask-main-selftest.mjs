@@ -367,7 +367,10 @@ await check('后台全流程：无 waiter 时用 steer 注入提问，reply 立�
   const activation = { name: 'fake-async-run', result: result.promise, dispose: async () => {} }
   const state = { enabled: true, engine: 'claude', permission: 'reject', model: 'follow', codexModel: 'follow', codexEffort: 'follow', claudeModel: 'follow', claudeEffort: 'follow', promptPreset: 'balanced', customPrompt: '' }
   const tools = createSubagentTools({
-    getSubagents: () => ({ startActivation: async () => activation }),
+    getSubagents: () => ({
+      getProvider: (name) => ({ name }),
+      startActivation: async () => activation,
+    }),
     store: { forSession: () => state, addUsage() {} },
     runs,
     log: {},
@@ -465,6 +468,73 @@ await check('reply 的错误输入返回可读失败且不影响通道', async (
     assert.equal(await q, '简洁回答')
   } finally {
     hub.dispose()
+  }
+})
+
+await check('provider 未注册：明确提示缺少 ACP 包，不启动子代理也不写会话覆盖', async () => {
+  const parent = fakeAgent('sid-missing-provider')
+  const warnings = []
+  const state = { enabled: true, engine: 'antigravity', permission: 'reject', model: 'follow', codexModel: 'follow', codexEffort: 'follow', claudeModel: 'follow', claudeEffort: 'follow', promptPreset: 'balanced', customPrompt: '' }
+  let started = 0
+  const tools = createSubagentTools({
+    getSubagents: () => ({
+      getProvider: () => undefined,
+      startActivation: async () => {
+        started += 1
+        throw new Error('should not start')
+      },
+    }),
+    store: { forSession: () => state, addUsage() {} },
+    runs: makeFakeRuns(),
+    log: { warn: (message) => warnings.push(String(message)), info() {} },
+    refreshQuota: false,
+  })
+  clearSessionOverride()
+  try {
+    const result = await tools.tool.execute(
+      { title: '缺少 ACP 依赖', prompt: '做一件事' },
+      { agent: parent.agent, callId: 'call-missing-provider', signal: new AbortController().signal },
+    )
+    assert.equal(result.ok, false)
+    assert.equal(result.kind, 'handoff')
+    assert.match(result.reason, /ACP provider "antigravity" 未注册/)
+    assert.ok(result.reason.includes('@deepseek-ai/dsh-subagent-acp'))
+    assert.ok(result.summary.includes('@deepseek-ai/dsh-subagent-acp'))
+    assert.equal(started, 0, 'provider 未注册时不应调用 startActivation')
+    assert.equal(readSessionOverride(), undefined, 'provider 未注册不应写会话覆盖')
+    assert.ok(warnings.some((line) => line.includes('@deepseek-ai/dsh-subagent-acp')))
+  } finally {
+    clearSessionOverride()
+  }
+})
+
+await check('startActivation 报 provider 未注册：保留原始错误并补上可操作诊断', async () => {
+  const parent = fakeAgent('sid-provider-start-error')
+  const state = { enabled: true, engine: 'antigravity', permission: 'reject', model: 'follow', codexModel: 'follow', codexEffort: 'follow', claudeModel: 'follow', claudeEffort: 'follow', promptPreset: 'balanced', customPrompt: '' }
+  const tools = createSubagentTools({
+    getSubagents: () => ({
+      startActivation: async () => {
+        throw new Error('no subagent provider registered for "antigravity"')
+      },
+    }),
+    store: { forSession: () => state, addUsage() {} },
+    runs: makeFakeRuns(),
+    log: {},
+    refreshQuota: false,
+  })
+  clearSessionOverride()
+  try {
+    const result = await tools.tool.execute(
+      { title: 'provider 注册竞态', prompt: '做一件事' },
+      { agent: parent.agent, callId: 'call-provider-start-error', signal: new AbortController().signal },
+    )
+    assert.equal(result.ok, false)
+    assert.equal(result.kind, 'handoff')
+    assert.match(result.reason, /ACP provider "antigravity" 未注册/)
+    assert.ok(result.reason.includes('@deepseek-ai/dsh-subagent-acp'))
+    assert.match(result.reason, /原始错误：no subagent provider registered/)
+  } finally {
+    clearSessionOverride()
   }
 })
 
